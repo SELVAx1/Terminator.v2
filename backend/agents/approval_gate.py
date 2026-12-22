@@ -41,6 +41,7 @@ class LiveApprovalGate(ApprovalGate):
         self._waiters: dict[str, asyncio.Future[ApprovalDecision]] = {}
         self._approved_urls: set[str] = set()
         self._url_states: dict[str, ApprovalTargetState] = {}
+        self._verification_evidence: dict[str, str] = {}
 
     @property
     def approved_urls(self) -> frozenset[str]:
@@ -56,10 +57,15 @@ class LiveApprovalGate(ApprovalGate):
             return self._url_states.get(url, "unarmed")
         return None
 
+    def last_verification_evidence(self, url: str) -> str | None:
+        return self._verification_evidence.get(url)
+
     def arm_approved_url(self, url: str) -> None:
         state = self.approval_state(url)
         if state is None or state == "acted":
-            raise ApprovalGateError(f"URL is not approved for arming (state={state}): {url}")
+            raise ApprovalGateError(
+                f"Target outside active approval scope cannot be armed (state={state}): {url}"
+            )
         self._url_states[url] = "armed"
 
     def mark_url_acted(self, url: str) -> None:
@@ -72,9 +78,32 @@ class LiveApprovalGate(ApprovalGate):
     def consume_approved_url(self, url: str) -> None:
         self.mark_url_acted(url)
 
+    def record_verification(self, url: str, *, verdict: str, evidence: str) -> None:
+        """Item 2 retry bound:
+        - Consumes approval ONLY when verification proves verdict == 'removed'.
+        - On any failure ('still_visible', 'unknown', 'failed'), keeps/returns target to 'armed'
+          (NEVER 'unarmed', NEVER 'acted') and records the observed evidence.
+        - Destructive retry is permitted ONLY for the same approved target, ONLY while
+          state == 'armed', and ONLY within the run's step budget.
+        """
+        self._verification_evidence[url] = evidence
+        if verdict == "removed":
+            self.mark_url_acted(url)
+        else:
+            if url in self._approved_urls:
+                self._url_states[url] = "armed"
+
     async def request_removal(self, targets: list[RemovalTarget]) -> RemovalGateResult:
         if not targets:
             raise ValueError("request_removal requires at least one explicit target.")
+
+        # Item 2: Never mint a new approval for a target already in an active approval's scope.
+        already_scoped = [t.url for t in targets if t.url in self._approved_urls]
+        if already_scoped:
+            raise ApprovalGateError(
+                f"Target(s) already in active approval scope; refusing duplicate approval: "
+                f"{', '.join(already_scoped)}"
+            )
 
         # Item 5: Enforce daily action limit BEFORE minting any approval row.
         if self._account_id:
@@ -151,6 +180,7 @@ class LiveApprovalGate(ApprovalGate):
                         platform=t.platform,
                         verdict="rejected",
                         evidence="Rejected by the user at the approval gate.",
+                        verified_by="approval_gate",
                     )
                 )
             return RemovalGateResult(

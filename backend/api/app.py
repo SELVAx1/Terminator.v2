@@ -30,6 +30,7 @@ from backend.agents.base import AgentRunner
 from backend.agents.events import RunEventBus
 from backend.agents.fake_agent import FakeGotoObserveAgent
 from backend.agents.instrumented_tools import InstrumentedToolSurface, StepBudgetExceededError
+from backend.agents.verifier import verify_targets
 from backend.db.crypto import EncryptionKeyError
 from backend.db.models import FrameworkName, RunRecord, utc_now
 from backend.db.repository import RunRepository, create_repository_from_env
@@ -313,6 +314,27 @@ def create_app(
                     tools=instrumented,
                     emit_message=emit_message,
                 )
+
+                # Item 3: Post-loop verifier runs using the same bound BrowserSession
+                # BEFORE session teardown, writing verdict + evidence + verified_by='verifier'.
+                approved_approvals = [
+                    a for a in store.list_approvals(run_id) if a.decision == "approved"
+                ]
+                verify_list = [
+                    {**t, "approval_id": a.id}
+                    for a in approved_approvals
+                    for t in a.targets
+                    if t.get("url") in gate.approved_urls
+                ]
+                if verify_list:
+                    await verify_targets(
+                        session=session,
+                        repo=store,
+                        run_id=run_id,
+                        targets=verify_list,
+                        gate=gate,
+                        event_bus=bus,
+                    )
 
             if platform and gate.approved_urls:
                 store.increment_account_daily_actions(platform, len(gate.approved_urls))

@@ -30,7 +30,7 @@ AccountStatus = Literal[
     "error",
 ]
 ApprovalDecision = Literal["approved", "rejected", "expired"]
-ResultVerdict = Literal["removed", "still_visible", "unverified", "rejected", "failed"]
+ResultVerdict = Literal["removed", "still_visible", "unknown", "unverified", "rejected", "failed"]
 
 
 def utc_now() -> datetime:
@@ -66,6 +66,9 @@ class RunRecord(BaseModel):
     account_id: str | None = None
     platform: str | None = None
     step_budget: int = 40
+    temperature: float = 0.0
+    sdk_response_id: str | None = None
+    sdk_session_id: str | None = None
     started_at: datetime = Field(default_factory=utc_now)
     finished_at: datetime | None = None
     status: RunStatus = "pending"
@@ -108,4 +111,5 @@ class ResultRecord(BaseModel):
     platform: str
     verdict: ResultVerdict
     evidence: str | None = None
+    verified_by: Literal["verifier", "approval_gate"] = "verifier"
     verified_at: datetime = Field(default_factory=utc_now)

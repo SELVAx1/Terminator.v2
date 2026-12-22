@@ -13,7 +13,11 @@ import pytest
 import uvicorn
 from playwright.async_api import async_playwright
 
+from pathlib import Path
+
 from backend.agents.approval_gate import LiveApprovalGate
+
+_FRONTEND_INDEX = Path(__file__).resolve().parent.parent / "frontend" / "dist" / "index.html"
 from backend.agents.base import AgentRunner, AgentRunResult, EmitMessageFn
 from backend.agents.events import RunEventBus
 from backend.agents.instrumented_tools import InstrumentedToolSurface
@@ -193,6 +197,10 @@ class _Pass2ApprovalAgent(AgentRunner):
         return AgentRunResult(summary=res.status)
 
 
+@pytest.mark.skipif(
+    not _FRONTEND_INDEX.exists(),
+    reason="frontend/dist not built — run `npm --prefix frontend run build`",
+)
 @pytest.mark.asyncio
 async def test_scenario6_focused_approve_button_ignores_enter_and_space_requires_pointer() -> None:
     """A focused Approve button must ignore Enter and Space; only a real pointer click approves."""

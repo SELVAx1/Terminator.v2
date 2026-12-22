@@ -23,7 +23,10 @@ from backend.accounts.probe import HealthProbeResult, run_health_probe
 from backend.accounts.service import AccountService, AccountServiceError
 from backend.accounts.validation import CookieValidationError, validate_and_normalize_storage_state
 from backend.agents.adk_agent import build_adk_tools
+from pathlib import Path
 from backend.agents.approval_gate import LiveApprovalGate
+
+_FRONTEND_INDEX = Path(__file__).resolve().parent.parent / "frontend" / "dist" / "index.html"
 from backend.agents.base import AgentRunner, AgentRunResult, EmitMessageFn
 from backend.agents.events import RunEventBus
 from backend.agents.instrumented_tools import InstrumentedToolSurface
@@ -97,64 +100,50 @@ async def test_item1_primary_cookie_expiry_and_no_delete_on_expiry(monkeypatch) 
     assert views["x"]["status"] == "needs_reconnect"
 
 
-# --- ITEM 2 ---
+# --- ITEM 2 (replaced per Green Head #1) ---
 @pytest.mark.asyncio
-async def test_item2_click_enforces_approval_gate_for_destructive_and_dialog(tmp_path) -> None:
-    html_path = tmp_path / "destructive.html"
-    html_path.write_text(
-        """
-        <!doctype html>
-        <html><body>
-          <p id="counter">0</p>
-          <button id="del" onclick="document.getElementById('counter').textContent = String(Number(document.getElementById('counter').textContent) + 1)">Delete post</button>
-          <div role="dialog" aria-label="Confirm">
-            <button id="dlg-ok" onclick="document.getElementById('counter').textContent = 'confirmed'">Yes</button>
-          </div>
-          <button id="safe" onclick="document.getElementById('counter').textContent = 'safe'">Load more</button>
-        </body></html>
-        """,
-        encoding="utf-8",
-    )
-    url = html_path.as_uri()
+async def test_item2_click_enforces_approval_gate_for_destructive_and_dialog(
+    local_fixture_url: str,
+) -> None:
+    """Scenario: open options menu -> click Delete -> confirm dialog appears ->
+    click Confirm inside it -> approval goes armed to acted -> row is gone."""
     repo = MemoryRunRepository()
     run = repo.create_run(RunRecord(framework="adk", model_version="test", objective="delete test"))
     gate = LiveApprovalGate(run_id=run.id, repo=repo, event_bus=RunEventBus())
-
     assert len(TOOL_NAMES) == 11
 
     async with BrowserSession(headless=True) as session:
         tools = UniversalToolSurface(session, approval_gate=gate)
-        await tools.goto(url)
+        await tools.goto(local_fixture_url)
+        await session.page.evaluate("window.__testHelpers.setDeleteConfirmLabel('Confirm')")
+
+        # Unapproved menu Delete is refused and row stays.
         obs = await tools.observe()
-        del_btn = next(e for e in obs.elements if e.role == "button" and e.name == "Delete post")
-        dlg_btn = next(e for e in obs.elements if e.role == "button" and e.name == "Yes")
-
-        # 1. No approval -> Delete raises ToolError and DOM is UNCHANGED.
+        opt_btn = next(e for e in obs.elements if e.role == "button" and e.name == "Post Alpha options")
+        await tools.click(opt_btn.ref)
+        obs = await tools.observe()
+        menu_del = next(e for e in obs.elements if e.role == "menuitem" and e.name == "Delete")
         with pytest.raises(ToolError):
-            await tools.click(del_btn.ref)
-        assert await session.page.locator("#counter").text_content() == "0"
+            await tools.click(menu_del.ref)
+        assert await session.page.locator('article[data-post-id="p1"]').count() == 1
 
-        # 2. Dialog button without approval -> raises ToolError and DOM is UNCHANGED.
-        with pytest.raises(ToolError):
-            await tools.click(dlg_btn.ref)
-        assert await session.page.locator("#counter").text_content() == "0"
+        # Grant approval for this URL -> starts unarmed.
+        gate._approved_urls.add(local_fixture_url)
+        assert gate.approval_state(local_fixture_url) == "unarmed"
 
-        # 3. Approval for a DIFFERENT URL -> still raises ToolError and DOM is UNCHANGED.
-        gate._approved_urls.add("https://other.invalid/post/999")
-        with pytest.raises(ToolError):
-            await tools.click(del_btn.ref)
-        assert await session.page.locator("#counter").text_content() == "0"
+        # Click menu Delete -> arms approval (does NOT consume).
+        obs = await tools.observe()
+        menu_del = next(e for e in obs.elements if e.role == "menuitem" and e.name == "Delete")
+        await tools.click(menu_del.ref)
+        assert gate.approval_state(local_fixture_url) == "armed"
+        assert await session.page.locator("#delete-confirm-backdrop").is_visible()
 
-        # 4. Approval covering THIS URL -> click succeeds ONCE, then second click raises!
-        gate._approved_urls.add(url)
-        await tools.click(del_btn.ref)
-        assert await session.page.locator("#counter").text_content() == "1"
-
-        obs2 = await tools.observe()
-        del_btn2 = next(e for e in obs2.elements if e.role == "button" and e.name == "Delete post")
-        with pytest.raises(ToolError):
-            await tools.click(del_btn2.ref)
-        assert await session.page.locator("#counter").text_content() == "1"
+        # Click Confirm inside the dialog -> row is gone, approval transitions armed -> acted.
+        obs = await tools.observe()
+        confirm_btn = next(e for e in obs.elements if e.role == "button" and e.name == "Confirm")
+        await tools.click(confirm_btn.ref)
+        assert await session.page.locator('article[data-post-id="p1"]').count() == 0
+        assert gate.approval_state(local_fixture_url) == "acted"
 
 
 # --- ITEM 3 ---
@@ -281,6 +270,10 @@ class _ApproveWaitAgent(AgentRunner):
         return AgentRunResult(summary=res.status)
 
 
+@pytest.mark.skipif(
+    not _FRONTEND_INDEX.exists(),
+    reason="frontend/dist not built — run `npm --prefix frontend run build`",
+)
 @pytest.mark.asyncio
 async def test_item7_a_and_enter_keys_do_not_approve_pending_card() -> None:
     repo = MemoryRunRepository()

@@ -307,17 +307,14 @@ class UniversalToolSurface:
                 "Call request_removal(targets) first."
             )
 
-        is_dialog_commit = (
-            entry.in_dialog
-            and not _CANCEL_NAME_RE.search(entry.name or "")
-            and (target_state == "armed" or name_matches_destructive)
-        )
         is_menu_arm = name_matches_destructive and not entry.in_dialog
 
-        # State transitions happen immediately at dispatch (after all pre-dispatch ToolErrors).
-        if is_dialog_commit:
-            self._approval_gate.mark_url_acted(current_url)
-        elif is_menu_arm and target_state == "unarmed":
+        # Item 2: Consumption happens ONLY when post-action verification proves 'removed'
+        # (via LiveApprovalGate.record_verification). A confirm click does NOT burn the
+        # approval at dispatch; the target remains 'armed' so a bounded retry is possible
+        # ONLY for this same approved target, ONLY while state == 'armed', and ONLY within
+        # the run's step budget. No target outside the approval's scope may ever be armed.
+        if is_menu_arm and target_state == "unarmed":
             self._approval_gate.arm_approved_url(current_url)
 
         await self._session.call_on_backend_node(
