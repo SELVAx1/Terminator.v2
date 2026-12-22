@@ -14,14 +14,23 @@ RunStatus = Literal[
     "running",
     "awaiting_approval",
     "completed",
+    "stopped",
     "failed",
     "budget_exhausted",
     "timeout",
 ]
 StepOutcome = Literal["ok", "error", "pending_approval", "rejected", "approved"]
-AccountStatus = Literal["connected", "expired", "disconnected", "error"]
+AccountStatus = Literal[
+    "connected",
+    "expiring_soon",
+    "needs_reconnect",
+    "not_connected",
+    "expired",
+    "disconnected",
+    "error",
+]
 ApprovalDecision = Literal["approved", "rejected", "expired"]
-ResultVerdict = Literal["removed", "failed", "rejected", "unverified"]
+ResultVerdict = Literal["removed", "still_visible", "unverified", "rejected", "failed"]
 
 
 def utc_now() -> datetime:
@@ -38,8 +47,12 @@ class AccountRecord(BaseModel):
     id: str = Field(default_factory=new_id)
     platform: str
     label: str
+    handle: str | None = None
     expiry: datetime | None = None
-    status: AccountStatus = "disconnected"
+    status: AccountStatus = "not_connected"
+    daily_action_count: int = 0
+    daily_action_date: str | None = None
+    last_error: str | None = None
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
 
@@ -49,6 +62,9 @@ class RunRecord(BaseModel):
     framework: FrameworkName
     model_version: str
     objective: str
+    account_id: str | None = None
+    platform: str | None = None
+    step_budget: int = 40
     started_at: datetime = Field(default_factory=utc_now)
     finished_at: datetime | None = None
     status: RunStatus = "pending"

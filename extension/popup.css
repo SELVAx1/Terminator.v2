@@ -1,0 +1,72 @@
+body {
+  margin: 0;
+  width: 310px;
+  font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+  background: #0c0e12;
+  color: #e8ecf1;
+}
+
+.popup {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.sub {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: #8b95a5;
+}
+
+label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #8b95a5;
+  margin-top: 4px;
+}
+
+select, input {
+  width: 100%;
+  box-sizing: border-box;
+  background: #13161c;
+  color: #e8ecf1;
+  border: 1px solid #252b36;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+button {
+  margin-top: 8px;
+  background: #4c9aff;
+  color: #08101c;
+  border: 0;
+  border-radius: 6px;
+  padding: 10px;
+  font-weight: 700;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.status {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.4;
+  min-height: 18px;
+}
+
+.status.ok { color: #38c172; }
+.status.err { color: #ef4444; }

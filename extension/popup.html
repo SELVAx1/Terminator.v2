@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Terminator v2 Connector</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <h1>Terminator v2</h1>
+      <p class="sub">Single-use cookie handoff to local app (5 min code).</p>
+
+      <label for="platform">Platform</label>
+      <select id="platform">
+        <option value="x">X (Twitter)</option>
+        <option value="instagram">Instagram</option>
+        <option value="facebook">Facebook</option>
+        <option value="reddit">Reddit</option>
+      </select>
+
+      <label for="code">One-time code</label>
+      <input id="code" type="text" placeholder="Paste code from Terminator v2" autocomplete="off" />
+
+      <label for="endpoint">Local app URL</label>
+      <input id="endpoint" type="url" value="http://127.0.0.1:8000" />
+
+      <button id="send-btn" type="button">Send session cookies</button>
+      <div id="status" class="status" role="status"></div>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

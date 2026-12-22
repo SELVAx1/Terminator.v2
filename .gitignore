@@ -17,6 +17,7 @@ frontend/dist/
 .env
 .env.*
 !.env.example
+.sessions/
 
 # Generated local screenshots
 scripts/*_verify*.png

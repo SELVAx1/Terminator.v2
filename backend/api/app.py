@@ -1,4 +1,4 @@
-"""FastAPI server exposing runs, SSE step streaming, approval gate, and accounts."""
+"""FastAPI server exposing accounts, extension pairing, run binding, SSE, approval gate, and stop control."""
 
 from __future__ import annotations
 
@@ -16,12 +16,20 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from backend.accounts.service import (
+    AccountService,
+    AccountServiceError,
+    ProbeFn,
+    sweep_orphaned_session_files,
+)
+from backend.accounts.validation import CookieValidationError
 from backend.agents.adk_agent import AdkAgentRunner
 from backend.agents.approval_gate import LiveApprovalGate
 from backend.agents.base import AgentRunner
 from backend.agents.events import RunEventBus
 from backend.agents.fake_agent import FakeGotoObserveAgent
 from backend.agents.instrumented_tools import InstrumentedToolSurface, StepBudgetExceededError
+from backend.db.crypto import EncryptionKeyError
 from backend.db.models import FrameworkName, RunRecord, utc_now
 from backend.db.repository import RunRepository, create_repository_from_env
 from backend.tools.browser import BrowserSession
@@ -30,6 +38,7 @@ from backend.tools.surface import UniversalToolSurface
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 FIXTURES_DIR = ROOT_DIR / "fixtures"
 FRONTEND_DIST_DIR = ROOT_DIR / "frontend" / "dist"
+SESSION_FILES_DIR = ROOT_DIR / ".sessions"
 
 # Automatically load .env from repo root without overriding explicit process env vars.
 load_dotenv(ROOT_DIR / ".env", override=False)
@@ -38,6 +47,7 @@ load_dotenv(ROOT_DIR / ".env", override=False)
 class CreateRunRequest(BaseModel):
     objective: str = Field(..., min_length=1, max_length=2000)
     framework: FrameworkName = "adk"
+    platform: str | None = None
     step_budget: int = Field(default=40, ge=1, le=200)
     headless: bool = True
 
@@ -46,8 +56,31 @@ class ApprovalDecisionRequest(BaseModel):
     decision: Literal["approved", "rejected"]
 
 
+class ExtensionConnectRequest(BaseModel):
+    code: str = Field(..., min_length=1)
+    platform: str = Field(..., min_length=1)
+    cookies: list[dict[str, Any]]
+
+
+class PasteConnectRequest(BaseModel):
+    storage_state: dict[str, Any] | str
+
+
 def _module_installed(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
+
+
+def _detect_platform_from_objective(objective: str) -> str | None:
+    low = objective.lower()
+    if any(k in low for k in ("instagram", "ig.com", "instagram.com")):
+        return "instagram"
+    if any(k in low for k in ("facebook", "fb.com", "facebook.com")):
+        return "facebook"
+    if any(k in low for k in ("reddit", "reddit.com")):
+        return "reddit"
+    if any(k in low for k in (" on x ", " on x.", "twitter", "x.com", "my tweets", "my replies on x")):
+        return "x"
+    return None
 
 
 def create_app(
@@ -56,8 +89,10 @@ def create_app(
     event_bus: RunEventBus | None = None,
     default_demo_url: str | None = None,
     agent_factory: dict[str, AgentRunner] | None = None,
+    probe_fn: ProbeFn | None = None,
+    session_dir: Path | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="Terminator v2", version="0.3.0")
+    app = FastAPI(title="Terminator v2", version="0.4.0")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
@@ -73,15 +108,22 @@ def create_app(
 
     store = repo or create_repository_from_env()
     bus = event_bus or RunEventBus()
+    account_service = AccountService(store, probe_fn=probe_fn)
     run_messages: dict[str, list[dict[str, Any]]] = {}
     run_gates: dict[str, LiveApprovalGate] = {}
-    background_tasks: set[asyncio.Task[None]] = set()
+    run_tasks: dict[str, asyncio.Task[None]] = {}
     injected_agents = agent_factory or {}
+
+    # Safe startup sweep: deletes orphaned files ONLY if account row is absent AND >24h old.
+    # If ownership lookup fails, sweep does nothing at all.
+    sweep_orphaned_session_files(session_dir or SESSION_FILES_DIR, store)
 
     app.state.repo = store
     app.state.event_bus = bus
+    app.state.account_service = account_service
     app.state.run_messages = run_messages
     app.state.run_gates = run_gates
+    app.state.run_tasks = run_tasks
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
@@ -94,12 +136,57 @@ def create_app(
                 "agent_framework": {"available": _module_installed("agent_framework"), "implemented": False},
             },
             "gemini_key_configured": bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")),
+            "encryption_key_configured": bool(os.environ.get("TERMINATOR_ENCRYPTION_KEY")),
         }
+
+    # --- Accounts & Session Management (Addendum) ---
 
     @app.get("/api/accounts")
     async def list_accounts() -> dict[str, Any]:
-        accounts = [a.model_dump(mode="json") for a in store.list_accounts()]
-        return {"accounts": accounts, "storage_backend": store.backend_name}
+        return {
+            "accounts": account_service.list_platform_accounts(),
+            "storage_backend": store.backend_name,
+        }
+
+    @app.post("/api/accounts/{platform}/extension-code")
+    async def mint_extension_code(platform: str) -> dict[str, Any]:
+        try:
+            return account_service.mint_extension_code(platform)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/accounts/connect/extension")
+    async def connect_extension(body: ExtensionConnectRequest) -> dict[str, Any]:
+        try:
+            account = await account_service.connect_via_extension(
+                code=body.code,
+                platform=body.platform,
+                cookies=body.cookies,
+            )
+            return {"account": account}
+        except (ValueError, CookieValidationError, EncryptionKeyError, AccountServiceError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/accounts/{platform}/connect/paste")
+    async def connect_paste(platform: str, body: PasteConnectRequest) -> dict[str, Any]:
+        try:
+            account = await account_service.connect_via_paste(
+                platform=platform,
+                storage_state=body.storage_state,
+            )
+            return {"account": account}
+        except (ValueError, CookieValidationError, EncryptionKeyError, AccountServiceError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/accounts/{platform}")
+    async def disconnect_account(platform: str) -> dict[str, Any]:
+        try:
+            account = account_service.disconnect(platform)
+            return {"account": account}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # --- Runs, SSE, Approval Gate, Stop ---
 
     @app.get("/api/runs")
     async def list_runs() -> dict[str, Any]:
@@ -118,6 +205,21 @@ def create_app(
             "results": [r.model_dump(mode="json") for r in store.list_results(run_id)],
             "messages": run_messages.get(run_id, []),
         }
+
+    @app.post("/api/runs/{run_id}/stop")
+    async def stop_run(run_id: str) -> dict[str, Any]:
+        """Halt the run loop cleanly WITHOUT touching stored account session state."""
+        run = store.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+        task = run_tasks.get(run_id)
+        gate = run_gates.get(run_id)
+        if gate is not None:
+            gate.cancel_all()
+        if task is not None and not task.done():
+            task.cancel()
+            return {"run_id": run_id, "status": "stopping"}
+        return {"run_id": run_id, "status": run.status}
 
     @app.post("/api/approvals/{approval_id}/decision")
     async def decide_approval(approval_id: str, body: ApprovalDecisionRequest) -> dict[str, Any]:
@@ -152,8 +254,16 @@ def create_app(
         agent: AgentRunner,
         step_budget: int,
         headless: bool,
+        account_id: str | None,
+        platform: str | None,
+        storage_state: dict[str, Any] | None,
     ) -> None:
-        gate = LiveApprovalGate(run_id=run_id, repo=store, event_bus=bus)
+        gate = LiveApprovalGate(
+            run_id=run_id,
+            repo=store,
+            event_bus=bus,
+            account_id=account_id,
+        )
         run_gates[run_id] = gate
 
         async def emit_message(text: str, *, role: str = "assistant") -> None:
@@ -165,7 +275,7 @@ def create_app(
             running = store.update_run_status(run_id, "running")
             await bus.publish(run_id, "run_status", running.model_dump(mode="json"))
 
-            async with BrowserSession(headless=headless) as session:
+            async with BrowserSession(headless=headless, storage_state=storage_state) as session:
                 surface = UniversalToolSurface(session, approval_gate=gate)
                 instrumented = InstrumentedToolSurface(
                     surface,
@@ -180,6 +290,9 @@ def create_app(
                     emit_message=emit_message,
                 )
 
+            if platform and gate.approved_urls:
+                store.increment_account_daily_actions(platform, len(gate.approved_urls))
+
             steps = store.list_steps(run_id)
             totals = {
                 "steps": len(steps),
@@ -189,9 +302,29 @@ def create_app(
                 "tokens_out": result.tokens_out,
                 "latency_ms": sum(s.latency_ms for s in steps),
             }
+            for res_rec in store.list_results(run_id):
+                await bus.publish(run_id, "result", res_rec.model_dump(mode="json"))
             done = store.update_run_status(run_id, "completed", finished_at=utc_now(), totals=totals)
             await bus.publish(run_id, "run_status", done.model_dump(mode="json"))
             await bus.publish(run_id, "done", {"status": "completed", "totals": totals})
+        except asyncio.CancelledError:
+            steps = store.list_steps(run_id)
+            totals = {
+                "steps": len(steps),
+                "tool_calls": len(steps),
+                "errors": sum(1 for s in steps if s.outcome == "error"),
+                "latency_ms": sum(s.latency_ms for s in steps),
+            }
+            stopped = store.update_run_status(
+                run_id,
+                "stopped",
+                finished_at=utc_now(),
+                totals=totals,
+                error_message="Stopped by user. Stored account state was not touched.",
+            )
+            await emit_message("Stopped by user. Stored account state was not touched.", role="assistant")
+            await bus.publish(run_id, "run_status", stopped.model_dump(mode="json"))
+            await bus.publish(run_id, "done", {"status": "stopped", "totals": totals})
         except StepBudgetExceededError as exc:
             steps = store.list_steps(run_id)
             totals = {"steps": len(steps), "errors": sum(1 for s in steps if s.outcome == "error")}
@@ -202,6 +335,7 @@ def create_app(
             await bus.publish(run_id, "run_status", failed.model_dump(mode="json"))
             await bus.publish(run_id, "done", {"status": "budget_exhausted", "error": str(exc)})
         except Exception as exc:
+            # Explicit lifecycle rule: a failed run, timeout, challenge or crash NEVER deletes stored session state.
             steps = store.list_steps(run_id)
             totals = {
                 "steps": len(steps),
@@ -218,12 +352,14 @@ def create_app(
         finally:
             gate.cancel_all()
             run_gates.pop(run_id, None)
+            run_tasks.pop(run_id, None)
 
     @app.post("/api/runs", status_code=201)
     async def create_run(payload: CreateRunRequest, request: Request) -> JSONResponse:
         base_url = str(request.base_url).rstrip("/")
         demo_url = default_demo_url or f"{base_url}/api/fixtures/test_page.html"
 
+        # Resolve framework first (never silently fall back).
         agent: AgentRunner
         if payload.framework in injected_agents:
             agent = injected_agents[payload.framework]
@@ -242,7 +378,6 @@ def create_app(
                 )
             agent = AdkAgentRunner()
         else:
-            # Never silently fall back to another framework.
             raise HTTPException(
                 status_code=501,
                 detail=(
@@ -251,11 +386,30 @@ def create_app(
                 ),
             )
 
+        # Addendum run binding: bind an account whenever a platform is specified or detected.
+        target_platform = (
+            payload.platform.strip().lower()
+            if payload.platform
+            else _detect_platform_from_objective(payload.objective)
+        )
+        bound_account_id: str | None = None
+        bound_storage_state: dict[str, Any] | None = None
+        if target_platform:
+            try:
+                acc, decrypted = account_service.resolve_for_run(target_platform)
+                bound_account_id = acc.id
+                bound_storage_state = decrypted
+            except (ValueError, AccountServiceError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         run = store.create_run(
             RunRecord(
                 framework=payload.framework,
                 model_version=agent.model_version,
                 objective=payload.objective.strip(),
+                account_id=bound_account_id,
+                platform=target_platform,
+                step_budget=payload.step_budget,
                 status="pending",
             )
         )
@@ -264,10 +418,18 @@ def create_app(
         ]
 
         task = asyncio.create_task(
-            _execute_run(run.id, run.objective, agent, payload.step_budget, payload.headless)
+            _execute_run(
+                run.id,
+                run.objective,
+                agent,
+                payload.step_budget,
+                payload.headless,
+                bound_account_id,
+                target_platform,
+                bound_storage_state,
+            )
         )
-        background_tasks.add(task)
-        task.add_done_callback(background_tasks.discard)
+        run_tasks[run.id] = task
 
         return JSONResponse(status_code=201, content=run.model_dump(mode="json"))
 
@@ -290,9 +452,11 @@ def create_app(
                 yield _sse("approval_requested", approval.model_dump(mode="json"))
                 if approval.decision is not None:
                     yield _sse("approval_decided", approval.model_dump(mode="json"))
+            for result in store.list_results(run_id):
+                yield _sse("result", result.model_dump(mode="json"))
 
             latest = store.get_run(run_id)
-            if latest and latest.status in ("completed", "failed", "budget_exhausted", "timeout"):
+            if latest and latest.status in ("completed", "stopped", "failed", "budget_exhausted", "timeout"):
                 yield _sse("done", {"status": latest.status, "totals": latest.totals, "error": latest.error_message})
                 return
 
@@ -324,4 +488,18 @@ def create_app(
     return app
 
 
-app = create_app()
+_default_app: FastAPI | None = None
+
+
+def __getattr__(name: str) -> Any:
+    """Lazily construct default ASGI app for `uvicorn backend.api.app:app`.
+
+    Prevents tests importing `create_app` from accidentally connecting to the
+    developer's live `.env` Supabase project during test collection.
+    """
+    global _default_app
+    if name == "app":
+        if _default_app is None:
+            _default_app = create_app()
+        return _default_app
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

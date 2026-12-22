@@ -69,7 +69,7 @@ def test_migration_runner_records_versions_and_detects_checksum_drift() -> None:
 
     conn = _FakeConn()
     first = apply_migrations_to_connection(conn)
-    assert first == [f"{migs[0].version}_{migs[0].name}"]
+    assert first == [f"{m.version}_{m.name}" for m in migs]
     assert conn.state["migrations"][migs[0].version] == migs[0].checksum
 
     # Idempotent re-run applies nothing.
@@ -152,10 +152,11 @@ async def test_phase2_api_fake_agent_run_steps_and_sse(local_fixture_url: str) -
         assert h_json["frameworks"]["adk"]["implemented"] is True
         assert h_json["frameworks"]["agent_framework"]["implemented"] is False
 
-        # Accounts never expose encrypted blobs.
+        # Accounts always return the 4 canonical platforms and never expose encrypted blobs.
         acc = (await client.get("/api/accounts")).json()["accounts"]
-        assert len(acc) == 1
-        assert "encrypted_session_state" not in acc[0]
+        assert [a["platform"] for a in acc] == ["x", "instagram", "facebook", "reddit"]
+        for row in acc:
+            assert "encrypted_session_state" not in row
 
         # Requesting an unimplemented framework fails loudly with 501.
         bad = await client.post("/api/runs", json={"objective": "test", "framework": "agent_framework"})

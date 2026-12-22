@@ -1,10 +1,12 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import type {
-  AccountRecord,
   ApprovalRecord,
   ChatMessage,
   FrameworkName,
   HealthInfo,
+  PlatformAccount,
+  PlatformKey,
+  ResultRecord,
   RunRecord,
   RunStepRecord,
 } from './types';
@@ -13,9 +15,7 @@ function formatStepTarget(step: RunStepRecord): string {
   if (step.outcome === 'error') {
     return String(step.detail.error ?? 'Error');
   }
-  if (step.tool === 'goto') {
-    return String(step.args.url ?? step.ref_or_url ?? '');
-  }
+  if (step.tool === 'goto') return String(step.args.url ?? step.ref_or_url ?? '');
   if (step.tool === 'observe') {
     const count = step.detail.element_count;
     return typeof count === 'number' ? `${count} pruned elements` : 'accessibility tree';
@@ -34,47 +34,102 @@ function formatStepTarget(step: RunStepRecord): string {
 }
 
 function statusBadgeClass(status: string): string {
-  if (status === 'completed' || status === 'connected' || status === 'supabase' || status === 'approved') return 'badge ok';
-  if (status === 'failed' || status === 'error' || status === 'budget_exhausted' || status === 'timeout' || status === 'rejected' || status === 'expired') return 'badge err';
+  if (status === 'completed' || status === 'connected' || status === 'supabase' || status === 'approved' || status === 'removed') {
+    return 'badge ok';
+  }
+  if (
+    status === 'failed' ||
+    status === 'error' ||
+    status === 'budget_exhausted' ||
+    status === 'timeout' ||
+    status === 'rejected' ||
+    status === 'expired' ||
+    status === 'needs_reconnect' ||
+    status === 'still_visible'
+  ) {
+    return 'badge err';
+  }
   if (status === 'running' || status === 'pending') return 'badge active';
+  if (status === 'unverified' || status === 'not_connected' || status === 'stopped') return 'badge neutral';
   return 'badge warn';
+}
+
+function formatStatusLabel(status: string): string {
+  return status.replace(/_/g, ' ');
+}
+
+function formatElapsed(startedAt: string, finishedAt: string | null, nowMs: number): string {
+  const start = Date.parse(startedAt);
+  const end = finishedAt ? Date.parse(finishedAt) : nowMs;
+  if (!Number.isFinite(start)) return '00:00';
+  const secs = Math.max(0, Math.floor((end - start) / 1000));
+  const m = String(Math.floor(secs / 60)).padStart(2, '0');
+  const s = String(secs % 60).padStart(2, '0');
+  return `${m}:${s}`;
 }
 
 type TimelineItem =
   | { kind: 'message'; ts: string; seq: number; data: ChatMessage }
   | { kind: 'step'; ts: string; seq: number; data: RunStepRecord }
-  | { kind: 'approval'; ts: string; seq: number; data: ApprovalRecord };
+  | { kind: 'approval'; ts: string; seq: number; data: ApprovalRecord }
+  | { kind: 'result'; ts: string; seq: number; data: ResultRecord };
+
+interface ConnectModalState {
+  platform: PlatformAccount;
+  tab: 'extension' | 'paste';
+  code: string | null;
+  codeExpiresAt: string | null;
+  pasteJson: string;
+  busy: boolean;
+  error: string | null;
+}
 
 export function App() {
   const [health, setHealth] = useState<HealthInfo | null>(null);
-  const [accounts, setAccounts] = useState<AccountRecord[]>([]);
+  const [accounts, setAccounts] = useState<PlatformAccount[]>([]);
   const [runs, setRuns] = useState<RunRecord[]>([]);
-  const [selectedFramework, setSelectedFramework] = useState<FrameworkName>('fake');
+  const [selectedFramework, setSelectedFramework] = useState<FrameworkName>('adk');
   const [activeRun, setActiveRun] = useState<RunRecord | null>(null);
   const [steps, setSteps] = useState<RunStepRecord[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
+  const [results, setResults] = useState<ResultRecord[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [objective, setObjective] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [uiError, setUiError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [connectModal, setConnectModal] = useState<ConnectModalState | null>(null);
+  const [confirmDisconnect, setConfirmDisconnect] = useState<PlatformKey | null>(null);
+
   const eventSourceRef = useRef<EventSource | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const isFrameworkLocked = activeRun !== null;
+  const isRunLive =
+    activeRun !== null &&
+    (activeRun.status === 'pending' ||
+      activeRun.status === 'running' ||
+      activeRun.status === 'awaiting_approval');
+
+  const pendingApproval = useMemo(
+    () => approvals.find((a) => a.decision === null) ?? null,
+    [approvals]
+  );
 
   const timeline = useMemo<TimelineItem[]>(() => {
     const items: TimelineItem[] = [];
     messages.forEach((m, i) => items.push({ kind: 'message', ts: m.timestamp, seq: i, data: m }));
     steps.forEach((s, i) => items.push({ kind: 'step', ts: s.created_at, seq: 1000 + i, data: s }));
     approvals.forEach((a, i) => items.push({ kind: 'approval', ts: a.minted_at, seq: 2000 + i, data: a }));
+    results.forEach((r, i) => items.push({ kind: 'result', ts: r.verified_at, seq: 3000 + i, data: r }));
     return items.sort((a, b) => {
       const dt = Date.parse(a.ts) - Date.parse(b.ts);
       if (Number.isFinite(dt) && dt !== 0) return dt;
       return a.seq - b.seq;
     });
-  }, [messages, steps, approvals]);
+  }, [messages, steps, approvals, results]);
 
   async function refreshSidebar() {
     try {
@@ -83,10 +138,7 @@ export function App() {
         fetch('/api/accounts'),
         fetch('/api/runs'),
       ]);
-      if (hRes.ok) {
-        const h: HealthInfo = await hRes.json();
-        setHealth(h);
-      }
+      if (hRes.ok) setHealth(await hRes.json());
       if (aRes.ok) {
         const data = await aRes.json();
         setAccounts(data.accounts ?? []);
@@ -106,6 +158,37 @@ export function App() {
       eventSourceRef.current?.close();
     };
   }, []);
+
+  // Tick elapsed clock while a run is active.
+  useEffect(() => {
+    if (!isRunLive) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isRunLive]);
+
+  // Keyboard shortcuts: Escape closes modal/confirm; A/R answers pending approval card.
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        if (connectModal) setConnectModal(null);
+        if (confirmDisconnect) setConfirmDisconnect(null);
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (pendingApproval && decidingId === null) {
+        if (e.key.toLowerCase() === 'a') {
+          e.preventDefault();
+          void handleApprovalDecision(pendingApproval.id, 'approved');
+        } else if (e.key.toLowerCase() === 'r') {
+          e.preventDefault();
+          void handleApprovalDecision(pendingApproval.id, 'rejected');
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -165,6 +248,11 @@ export function App() {
       upsertApproval(JSON.parse((ev as MessageEvent).data));
     });
 
+    es.addEventListener('result', (ev) => {
+      const resRec: ResultRecord = JSON.parse((ev as MessageEvent).data);
+      setResults((prev) => (prev.some((r) => r.id === resRec.id) ? prev : [...prev, resRec]));
+    });
+
     es.addEventListener('done', () => {
       es.close();
       eventSourceRef.current = null;
@@ -182,6 +270,7 @@ export function App() {
     eventSourceRef.current?.close();
     setSteps([]);
     setApprovals([]);
+    setResults([]);
     setMessages([]);
     setExpandedSteps({});
     const res = await fetch(`/api/runs/${runId}`);
@@ -195,8 +284,23 @@ export function App() {
     setMessages(data.messages ?? []);
     setSteps(data.steps ?? []);
     setApprovals(data.approvals ?? []);
-    if (data.run.status === 'pending' || data.run.status === 'running' || data.run.status === 'awaiting_approval') {
+    setResults(data.results ?? []);
+    if (
+      data.run.status === 'pending' ||
+      data.run.status === 'running' ||
+      data.run.status === 'awaiting_approval'
+    ) {
       openEventStream(runId);
+    }
+  }
+
+  async function handleStopRun() {
+    if (!activeRun) return;
+    setUiError(null);
+    const res = await fetch(`/api/runs/${activeRun.id}/stop`, { method: 'POST' });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({ detail: res.statusText }));
+      setUiError(errBody.detail ?? `Failed to stop run (${res.status})`);
     }
   }
 
@@ -229,6 +333,7 @@ export function App() {
     setActiveRun(null);
     setSteps([]);
     setApprovals([]);
+    setResults([]);
     setMessages([]);
     setExpandedSteps({});
     setUiError(null);
@@ -237,11 +342,12 @@ export function App() {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const trimmed = objective.trim();
-    if (!trimmed || submitting) return;
+    if (!trimmed || submitting || pendingApproval) return;
     setSubmitting(true);
     setUiError(null);
     setSteps([]);
     setApprovals([]);
+    setResults([]);
     setMessages([]);
     setExpandedSteps({});
 
@@ -256,11 +362,12 @@ export function App() {
       });
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({ detail: res.statusText }));
-        setUiError(errBody.detail ?? `Run failed to start (${res.status})`);
+        setUiError(errBody.detail ?? `Run refused to start (${res.status})`);
         return;
       }
       const run: RunRecord = await res.json();
       setActiveRun(run);
+      setNowMs(Date.now());
       setObjective('');
       openEventStream(run.id);
     } catch (err) {
@@ -270,12 +377,85 @@ export function App() {
     }
   }
 
+  async function openConnectModal(platform: PlatformAccount, tab: 'extension' | 'paste' = 'extension') {
+    setConnectModal({
+      platform,
+      tab,
+      code: null,
+      codeExpiresAt: null,
+      pasteJson: '',
+      busy: tab === 'extension',
+      error: null,
+    });
+    if (tab === 'extension') {
+      await requestExtensionCode(platform.platform);
+    }
+  }
+
+  async function requestExtensionCode(platform: PlatformKey) {
+    try {
+      const res = await fetch(`/api/accounts/${platform}/extension-code`, { method: 'POST' });
+      const body = await res.json();
+      if (!res.ok) {
+        setConnectModal((prev) =>
+          prev && prev.platform.platform === platform
+            ? { ...prev, busy: false, error: body.detail ?? 'Failed to mint pairing code.' }
+            : prev
+        );
+        return;
+      }
+      setConnectModal((prev) =>
+        prev && prev.platform.platform === platform
+          ? { ...prev, busy: false, code: body.code, codeExpiresAt: body.expires_at, error: null }
+          : prev
+      );
+    } catch (err) {
+      setConnectModal((prev) =>
+        prev && prev.platform.platform === platform
+          ? { ...prev, busy: false, error: String(err) }
+          : prev
+      );
+    }
+  }
+
+  async function submitPasteConnect() {
+    if (!connectModal) return;
+    setConnectModal({ ...connectModal, busy: true, error: null });
+    try {
+      const res = await fetch(`/api/accounts/${connectModal.platform.platform}/connect/paste`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ storage_state: connectModal.pasteJson }),
+      });
+      const body = await res.json().catch(() => ({ detail: res.statusText }));
+      if (!res.ok) {
+        setConnectModal((prev) => (prev ? { ...prev, busy: false, error: body.detail ?? 'Validation failed.' } : null));
+        return;
+      }
+      setConnectModal(null);
+      await refreshSidebar();
+    } catch (err) {
+      setConnectModal((prev) => (prev ? { ...prev, busy: false, error: String(err) } : null));
+    }
+  }
+
+  async function handleDisconnect(platform: PlatformKey) {
+    setConfirmDisconnect(null);
+    const res = await fetch(`/api/accounts/${platform}`, { method: 'DELETE' });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({ detail: res.statusText }));
+      setUiError(body.detail ?? `Disconnect failed (${res.status})`);
+    }
+    await refreshSidebar();
+  }
+
   const displayedFramework = activeRun ? activeRun.framework : selectedFramework;
 
   return (
     <div className="app-shell">
+      {/* TOP: Run Header */}
       <header className="run-header">
-        <div className="brand">
+        <div className="header-left">
           <h1>Terminator v2</h1>
           {health && (
             <span className={statusBadgeClass(health.storage_backend)}>
@@ -283,17 +463,31 @@ export function App() {
             </span>
           )}
           {activeRun && (
-            <span className={statusBadgeClass(activeRun.status)}>
-              {activeRun.status.replace('_', ' ')}
-            </span>
+            <>
+              <span className={statusBadgeClass(activeRun.status)}>
+                {formatStatusLabel(activeRun.status)}
+              </span>
+              <span className="header-objective" title={activeRun.objective}>
+                {activeRun.objective}
+              </span>
+            </>
           )}
         </div>
+
+        {activeRun && (
+          <div className="header-metrics">
+            <span>{formatElapsed(activeRun.started_at, activeRun.finished_at, nowMs)}</span>
+            <span>
+              steps {steps.length}/{activeRun.step_budget}
+            </span>
+          </div>
+        )}
 
         <div className="header-controls">
           <div className="framework-switch" role="group" aria-label="Agent framework">
             {(['fake', 'adk', 'agent_framework'] as FrameworkName[]).map((fw) => {
               const label =
-                fw === 'fake' ? 'Fake (demo)' : fw === 'adk' ? 'ADK' : 'Agent Framework';
+                fw === 'fake' ? 'Fake' : fw === 'adk' ? 'ADK' : 'Agent Framework';
               return (
                 <button
                   key={fw}
@@ -312,8 +506,13 @@ export function App() {
               );
             })}
           </div>
-          {activeRun && (
-            <button type="button" className="new-run-btn" onClick={startNewSession}>
+          {isRunLive && (
+            <button type="button" className="btn-stop" onClick={() => void handleStopRun()}>
+              Stop
+            </button>
+          )}
+          {activeRun && !isRunLive && (
+            <button type="button" className="btn-ghost" onClick={startNewSession}>
               New run
             </button>
           )}
@@ -321,6 +520,99 @@ export function App() {
       </header>
 
       <div className="workspace">
+        {/* LEFT: Sessions (always visible) + Run History comparison log */}
+        <aside className="sessions-panel">
+          <section className="panel-section">
+            <h3>Sessions</h3>
+            {accounts.map((acc) => {
+              const isConnected = acc.status === 'connected' || acc.status === 'expiring_soon';
+              const isConfirming = confirmDisconnect === acc.platform;
+              return (
+                <div key={acc.platform} className="session-card">
+                  <div className="session-top">
+                    <strong>{acc.display_name}</strong>
+                    <span className={statusBadgeClass(acc.status)}>
+                      {formatStatusLabel(acc.status)}
+                    </span>
+                  </div>
+                  <div className="session-meta">
+                    <div>Handle: {acc.handle ?? '—'}</div>
+                    <div>
+                      Expiry:{' '}
+                      {acc.expiry ? new Date(acc.expiry).toLocaleDateString() : '—'}
+                    </div>
+                    <div>Actions today: {acc.daily_action_count}</div>
+                    {acc.last_error && (
+                      <div style={{ color: '#fca5a5', marginTop: 3 }}>{acc.last_error}</div>
+                    )}
+                  </div>
+                  <div className="session-actions">
+                    <button
+                      type="button"
+                      className="btn-connect"
+                      onClick={() => void openConnectModal(acc, 'extension')}
+                    >
+                      {isConnected ? 'Reconnect' : 'Connect'}
+                    </button>
+                    {acc.id && !isConfirming && (
+                      <button
+                        type="button"
+                        className="btn-danger-outline"
+                        onClick={() => setConfirmDisconnect(acc.platform)}
+                      >
+                        Disconnect
+                      </button>
+                    )}
+                    {isConfirming && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn-danger-outline"
+                          onClick={() => void handleDisconnect(acc.platform)}
+                        >
+                          Confirm disconnect
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-connect"
+                          onClick={() => setConfirmDisconnect(null)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+
+          <section className="panel-section">
+            <h3>Run History</h3>
+            {runs.length === 0 ? (
+              <p className="muted">No past runs yet.</p>
+            ) : (
+              runs.map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  className={`run-history-row ${activeRun?.id === r.id ? 'selected' : ''}`}
+                  onClick={() => void selectRun(r.id)}
+                >
+                  <div className="run-history-title">{r.objective}</div>
+                  <div className="run-history-meta">
+                    <span className="badge neutral">
+                      {r.framework === 'agent_framework' ? 'AF' : r.framework.toUpperCase()}
+                    </span>
+                    <span>{formatStatusLabel(r.status)}</span>
+                  </div>
+                </button>
+              ))
+            )}
+          </section>
+        </aside>
+
+        {/* CENTRE: Conversation */}
         <main className="conversation-col">
           <div className="stream-scroll">
             {uiError && (
@@ -333,7 +625,7 @@ export function App() {
             {health?.storage_backend === 'memory' && (
               <div className="msg-card" role="status">
                 <div className="msg-meta">Persistence Notice</div>
-                Running on the in-memory development store because SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are not set.
+                Running on the in-memory store because SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are not set.
               </div>
             )}
 
@@ -341,8 +633,8 @@ export function App() {
               <div className="empty-state">
                 <h2>Give the agent an objective.</h2>
                 <p>
-                  Enter a single sentence below. Every tool call streams live over SSE as it executes.
-                  Removal requests always pause at a single-use approval card before anything is acted on.
+                  Connect a session on the left, pick <strong>ADK</strong> or <strong>Agent Framework</strong> above,
+                  and type one sentence below. Every step streams live over SSE. Approval cards stop the run until answered.
                 </p>
               </div>
             )}
@@ -381,16 +673,41 @@ export function App() {
                       <span className="step-target">{formatStepTarget(step)}</span>
                       <span className="step-latency">{step.latency_ms}ms</span>
                       <span className={step.outcome === 'error' ? 'step-outcome-error' : 'step-outcome-ok'}>
-                        {step.outcome}
+                        {formatStatusLabel(step.outcome)}
                       </span>
                     </button>
                     {isOpen && (
                       <pre className="step-detail">
-                        {typeof step.detail.formatted === 'string'
-                          ? step.detail.formatted
-                          : JSON.stringify({ args: step.args, detail: step.detail }, null, 2)}
+                        {JSON.stringify(
+                          {
+                            tool: step.tool,
+                            args: step.args,
+                            ref_or_url: step.ref_or_url,
+                            latency_ms: step.latency_ms,
+                            outcome: step.outcome,
+                            detail: step.detail,
+                          },
+                          null,
+                          2
+                        )}
                       </pre>
                     )}
+                  </div>
+                );
+              }
+
+              if (item.kind === 'result') {
+                const resRec = item.data;
+                return (
+                  <div key={`res-${resRec.id}`} className="result-card">
+                    <div className="result-top">
+                      <strong>{resRec.platform}</strong>
+                      <span className={statusBadgeClass(resRec.verdict)}>
+                        {formatStatusLabel(resRec.verdict)}
+                      </span>
+                    </div>
+                    <div className="approval-target-url">{resRec.target_url}</div>
+                    {resRec.evidence && <div className="muted" style={{ marginTop: 4 }}>{resRec.evidence}</div>}
                   </div>
                 );
               }
@@ -403,9 +720,12 @@ export function App() {
               return (
                 <div key={`appr-${approval.id}`} className={cardClass} role="region" aria-label="Approval gate">
                   <div className="approval-header">
-                    <strong>Approval Required — {approval.action} ({approval.targets.length} item{approval.targets.length === 1 ? '' : 's'})</strong>
+                    <strong>
+                      Approval Required — {approval.action} ({approval.targets.length} item
+                      {approval.targets.length === 1 ? '' : 's'})
+                    </strong>
                     <span className={statusBadgeClass(approval.decision ?? 'awaiting_approval')}>
-                      {approval.decision ?? 'pending approval'}
+                      {formatStatusLabel(approval.decision ?? 'pending approval')}
                     </span>
                   </div>
                   <div className="approval-targets">
@@ -428,7 +748,7 @@ export function App() {
                       disabled={decided || decidingId === approval.id}
                       onClick={() => void handleApprovalDecision(approval.id, 'approved')}
                     >
-                      Approve
+                      Approve<kbd>A</kbd>
                     </button>
                     <button
                       type="button"
@@ -436,7 +756,7 @@ export function App() {
                       disabled={decided || decidingId === approval.id}
                       onClick={() => void handleApprovalDecision(approval.id, 'rejected')}
                     >
-                      Reject
+                      Reject<kbd>R</kbd>
                     </button>
                     <span className="muted">
                       {decided
@@ -450,7 +770,7 @@ export function App() {
 
             {activeRun?.error_message && (
               <div className="msg-card error" role="alert">
-                <div className="msg-meta">Run Failure</div>
+                <div className="msg-meta">Run Status Detail</div>
                 {activeRun.error_message}
               </div>
             )}
@@ -462,77 +782,142 @@ export function App() {
               type="text"
               value={objective}
               onChange={(e) => setObjective(e.target.value)}
-              placeholder="e.g. Delete the posts on this profile that mention my phone number"
+              placeholder={
+                pendingApproval
+                  ? 'Answer the approval card above before continuing (A = Approve, R = Reject)'
+                  : 'e.g. Clean up my replies on X from 2019'
+              }
               aria-label="Objective"
-              disabled={submitting}
+              disabled={submitting || Boolean(pendingApproval)}
             />
-            <button type="submit" disabled={submitting || !objective.trim()}>
+            <button type="submit" disabled={submitting || !objective.trim() || Boolean(pendingApproval)}>
               {submitting ? 'Starting…' : 'Run'}
             </button>
           </form>
         </main>
+      </div>
 
-        <aside className="side-panel">
-          <section className="panel-section">
-            <h3>Active Run</h3>
-            {activeRun ? (
-              <div className="kv-grid">
-                <span className="kv-label">Framework</span>
-                <span className="kv-value">{activeRun.framework}</span>
-                <span className="kv-label">Model</span>
-                <span className="kv-value">{activeRun.model_version}</span>
-                <span className="kv-label">Status</span>
-                <span className="kv-value">{activeRun.status}</span>
-                <span className="kv-label">Steps</span>
-                <span className="kv-value">{steps.length}</span>
-                <span className="kv-label">Run ID</span>
-                <span className="kv-value">{activeRun.id.slice(0, 8)}</span>
+      {/* Connect Modal (Extension + Paste tabs) */}
+      {connectModal && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Connect ${connectModal.platform.display_name}`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setConnectModal(null);
+          }}
+        >
+          <div className="modal">
+            <div className="modal-header">
+              <h2>Connect {connectModal.platform.display_name}</h2>
+              <button type="button" className="btn-ghost" onClick={() => setConnectModal(null)}>
+                Close<kbd>Esc</kbd>
+              </button>
+            </div>
+
+            <div className="modal-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                className={connectModal.tab === 'extension' ? 'active' : ''}
+                onClick={() => {
+                  setConnectModal({ ...connectModal, tab: 'extension', busy: !connectModal.code, error: null });
+                  if (!connectModal.code) {
+                    void requestExtensionCode(connectModal.platform.platform);
+                  }
+                }}
+              >
+                Extension
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className={connectModal.tab === 'paste' ? 'active' : ''}
+                onClick={() => setConnectModal({ ...connectModal, tab: 'paste', error: null })}
+              >
+                Paste storageState
+              </button>
+            </div>
+
+            {connectModal.error && <div className="modal-error">{connectModal.error}</div>}
+
+            {connectModal.tab === 'extension' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="muted">
+                  Open the <strong>Terminator v2 Connector</strong> Chrome extension, select{' '}
+                  <strong>{connectModal.platform.display_name}</strong>, and paste this single-use code:
+                </div>
+                <div className="code-box">{connectModal.code ?? (connectModal.busy ? 'Generating…' : '—')}</div>
+                <div className="muted">
+                  Required cookies: {connectModal.platform.required_cookies.join(', ')}
+                  <br />
+                  Allowlist: {connectModal.platform.domain_allowlist.join(', ')}
+                  {connectModal.codeExpiresAt && (
+                    <>
+                      <br />
+                      Expires: {new Date(connectModal.codeExpiresAt).toLocaleTimeString()} (5 min, single use)
+                    </>
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {connectModal.code && (
+                    <button
+                      type="button"
+                      className="btn-connect"
+                      onClick={() => void navigator.clipboard.writeText(connectModal.code ?? '')}
+                    >
+                      Copy code
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => {
+                      setConnectModal({ ...connectModal, busy: true, code: null, error: null });
+                      void requestExtensionCode(connectModal.platform.platform);
+                    }}
+                  >
+                    New code
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => void refreshSidebar().then(() => setConnectModal(null))}
+                  >
+                    Done
+                  </button>
+                </div>
               </div>
             ) : (
-              <p className="muted">No run selected. Switch locks once a run starts.</p>
-            )}
-          </section>
-
-          <section className="panel-section">
-            <h3>Connected Accounts</h3>
-            {accounts.length === 0 ? (
-              <p className="muted">No accounts connected yet.</p>
-            ) : (
-              accounts.map((acc) => (
-                <div key={acc.id} className="account-row">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                    <strong>{acc.platform}</strong>
-                    <span className={statusBadgeClass(acc.status)}>{acc.status}</span>
-                  </div>
-                  <div className="muted">{acc.label}</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="muted">
+                  Paste Playwright <code>storageState</code> JSON containing required cookies:{' '}
+                  {connectModal.platform.required_cookies.join(', ')}.
                 </div>
-              ))
+                <textarea
+                  value={connectModal.pasteJson}
+                  onChange={(e) => setConnectModal({ ...connectModal, pasteJson: e.target.value })}
+                  placeholder='{"cookies": [...], "origins": []}'
+                />
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                  <button type="button" className="btn-ghost" onClick={() => setConnectModal(null)}>
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-approve"
+                    disabled={connectModal.busy || !connectModal.pasteJson.trim()}
+                    onClick={() => void submitPasteConnect()}
+                  >
+                    {connectModal.busy ? 'Validating…' : 'Validate & Connect'}
+                  </button>
+                </div>
+              </div>
             )}
-          </section>
-
-          <section className="panel-section">
-            <h3>Recent Runs</h3>
-            {runs.length === 0 ? (
-              <p className="muted">No recorded runs yet.</p>
-            ) : (
-              runs.map((r) => (
-                <button
-                  key={r.id}
-                  type="button"
-                  className={`run-row ${activeRun?.id === r.id ? 'selected' : ''}`}
-                  onClick={() => void selectRun(r.id)}
-                >
-                  <div className="run-row-title">{r.objective}</div>
-                  <div className="run-row-meta">
-                    <span>{r.framework}</span>
-                    <span>{r.status}</span>
-                  </div>
-                </button>
-              ))
-            )}
-          </section>
-        </aside>
-      </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

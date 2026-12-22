@@ -40,6 +40,24 @@ class RunRepository(ABC):
     ) -> AccountRecord: ...
 
     @abstractmethod
+    def get_account_by_platform(self, platform: str) -> AccountRecord | None: ...
+
+    @abstractmethod
+    def get_account_encrypted_state(self, platform: str) -> bytes | None: ...
+
+    @abstractmethod
+    def delete_account_session(self, platform: str) -> None: ...
+
+    @abstractmethod
+    def increment_account_daily_actions(self, platform: str, delta: int = 1) -> int: ...
+
+    @abstractmethod
+    def create_extension_code(self, code: str, platform: str, expires_at: datetime) -> dict[str, Any]: ...
+
+    @abstractmethod
+    def consume_extension_code_atomically(self, code: str, platform: str) -> dict[str, Any]: ...
+
+    @abstractmethod
     def create_run(self, run: RunRecord) -> RunRecord: ...
 
     @abstractmethod
@@ -99,6 +117,7 @@ class MemoryRunRepository(RunRepository):
     def __init__(self) -> None:
         self._accounts: dict[str, AccountRecord] = {}
         self._account_blobs: dict[str, bytes] = {}
+        self._extension_codes: dict[str, dict[str, Any]] = {}
         self._runs: dict[str, RunRecord] = {}
         self._steps: dict[str, list[RunStepRecord]] = {}
         self._approvals: dict[str, ApprovalRecord] = {}
@@ -113,11 +132,74 @@ class MemoryRunRepository(RunRepository):
         *,
         encrypted_session_state: bytes | None = None,
     ) -> AccountRecord:
-        saved = account.model_copy(update={"updated_at": utc_now()})
+        platform = account.platform.lower()
+        existing = self.get_account_by_platform(platform)
+        if existing is not None and existing.id != account.id:
+            self._accounts.pop(existing.id, None)
+            old_blob = self._account_blobs.pop(existing.id, None)
+            if encrypted_session_state is None and old_blob is not None:
+                encrypted_session_state = old_blob
+        saved = account.model_copy(update={"platform": platform, "updated_at": utc_now()})
         self._accounts[saved.id] = saved
         if encrypted_session_state is not None:
             self._account_blobs[saved.id] = encrypted_session_state
-        return saved
+        return saved.model_copy(deep=True)
+
+    def get_account_by_platform(self, platform: str) -> AccountRecord | None:
+        key = platform.lower()
+        for acc in self._accounts.values():
+            if acc.platform.lower() == key:
+                return acc.model_copy(deep=True)
+        return None
+
+    def get_account_encrypted_state(self, platform: str) -> bytes | None:
+        acc = self.get_account_by_platform(platform)
+        if acc is None:
+            return None
+        return self._account_blobs.get(acc.id)
+
+    def delete_account_session(self, platform: str) -> None:
+        acc = self.get_account_by_platform(platform)
+        if acc is not None:
+            self._accounts.pop(acc.id, None)
+            self._account_blobs.pop(acc.id, None)
+
+    def increment_account_daily_actions(self, platform: str, delta: int = 1) -> int:
+        acc = self.get_account_by_platform(platform)
+        if acc is None:
+            return 0
+        today = utc_now().date().isoformat()
+        count = (acc.daily_action_count if acc.daily_action_date == today else 0) + delta
+        self._accounts[acc.id] = acc.model_copy(
+            update={"daily_action_count": count, "daily_action_date": today, "updated_at": utc_now()}
+        )
+        return count
+
+    def create_extension_code(self, code: str, platform: str, expires_at: datetime) -> dict[str, Any]:
+        rec = {
+            "code": code,
+            "platform": platform.lower(),
+            "minted_at": utc_now().isoformat(),
+            "expires_at": expires_at.isoformat(),
+            "consumed_at": None,
+        }
+        self._extension_codes[code] = rec
+        return dict(rec)
+
+    def consume_extension_code_atomically(self, code: str, platform: str) -> dict[str, Any]:
+        rec = self._extension_codes.get(code)
+        if rec is None:
+            raise KeyError("Invalid extension pairing code.")
+        if rec["platform"] != platform.lower():
+            raise RuntimeError(f"Pairing code is for '{rec['platform']}', not '{platform.lower()}'.")
+        if rec["consumed_at"] is not None:
+            raise RuntimeError("Extension pairing code has already been used.")
+        now = utc_now()
+        exp = datetime.fromisoformat(rec["expires_at"])
+        if now >= exp:
+            raise RuntimeError("Extension pairing code has expired.")
+        rec["consumed_at"] = now.isoformat()
+        return dict(rec)
 
     def create_run(self, run: RunRecord) -> RunRecord:
         self._runs[run.id] = run.model_copy(deep=True)
@@ -229,7 +311,7 @@ class SupabaseRepository(RunRepository):
     def list_accounts(self) -> list[AccountRecord]:
         res = (
             self._client.table("accounts")
-            .select("id,platform,label,expiry,status,created_at,updated_at")
+            .select("id,platform,label,handle,expiry,status,daily_action_count,daily_action_date,last_error,created_at,updated_at")
             .order("platform")
             .execute()
         )
@@ -242,12 +324,91 @@ class SupabaseRepository(RunRepository):
         encrypted_session_state: bytes | None = None,
     ) -> AccountRecord:
         payload = account.model_dump(mode="json")
+        payload["platform"] = account.platform.lower()
         if encrypted_session_state is not None:
             payload["encrypted_session_state"] = "\\x" + encrypted_session_state.hex()
-        res = self._client.table("accounts").upsert(payload).execute()
+        res = self._client.table("accounts").upsert(payload, on_conflict="platform").execute()
         row = res.data[0]
         row.pop("encrypted_session_state", None)
         return AccountRecord.model_validate(row)
+
+    def get_account_by_platform(self, platform: str) -> AccountRecord | None:
+        res = (
+            self._client.table("accounts")
+            .select("id,platform,label,handle,expiry,status,daily_action_count,daily_action_date,last_error,created_at,updated_at")
+            .eq("platform", platform.lower())
+            .limit(1)
+            .execute()
+        )
+        if not res.data:
+            return None
+        return AccountRecord.model_validate(res.data[0])
+
+    def get_account_encrypted_state(self, platform: str) -> bytes | None:
+        res = (
+            self._client.table("accounts")
+            .select("encrypted_session_state")
+            .eq("platform", platform.lower())
+            .limit(1)
+            .execute()
+        )
+        if not res.data:
+            return None
+        raw = res.data[0].get("encrypted_session_state")
+        if raw is None:
+            return None
+        if isinstance(raw, bytes):
+            return raw
+        if isinstance(raw, str) and raw.startswith("\\x"):
+            return bytes.fromhex(raw[2:])
+        return str(raw).encode("utf-8")
+
+    def delete_account_session(self, platform: str) -> None:
+        self._client.table("accounts").delete().eq("platform", platform.lower()).execute()
+
+    def increment_account_daily_actions(self, platform: str, delta: int = 1) -> int:
+        acc = self.get_account_by_platform(platform)
+        if acc is None:
+            return 0
+        today = utc_now().date().isoformat()
+        count = (acc.daily_action_count if acc.daily_action_date == today else 0) + delta
+        self._client.table("accounts").update(
+            {"daily_action_count": count, "daily_action_date": today, "updated_at": utc_now().isoformat()}
+        ).eq("id", acc.id).execute()
+        return count
+
+    def create_extension_code(self, code: str, platform: str, expires_at: datetime) -> dict[str, Any]:
+        payload = {
+            "code": code,
+            "platform": platform.lower(),
+            "minted_at": utc_now().isoformat(),
+            "expires_at": expires_at.isoformat(),
+        }
+        res = self._client.table("extension_codes").insert(payload).execute()
+        return dict(res.data[0])
+
+    def consume_extension_code_atomically(self, code: str, platform: str) -> dict[str, Any]:
+        now = utc_now()
+        res = (
+            self._client.table("extension_codes")
+            .update({"consumed_at": now.isoformat()})
+            .eq("code", code)
+            .eq("platform", platform.lower())
+            .is_("consumed_at", "null")
+            .gt("expires_at", now.isoformat())
+            .execute()
+        )
+        if not res.data:
+            existing = self._client.table("extension_codes").select("*").eq("code", code).limit(1).execute()
+            if not existing.data:
+                raise KeyError("Invalid extension pairing code.")
+            row = existing.data[0]
+            if row["platform"] != platform.lower():
+                raise RuntimeError(f"Pairing code is for '{row['platform']}', not '{platform.lower()}'.")
+            if row.get("consumed_at") is not None:
+                raise RuntimeError("Extension pairing code has already been used.")
+            raise RuntimeError("Extension pairing code has expired.")
+        return dict(res.data[0])
 
     def create_run(self, run: RunRecord) -> RunRecord:
         res = self._client.table("runs").insert(run.model_dump(mode="json")).execute()

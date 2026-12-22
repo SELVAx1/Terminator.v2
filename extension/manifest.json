@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Terminator v2 Session Connector",
+  "version": "1.0.0",
+  "description": "Reads cookies for one selected social platform using a single-use 5-minute code and posts them to your local Terminator v2 app.",
+  "permissions": [
+    "cookies"
+  ],
+  "host_permissions": [
+    "https://x.com/*",
+    "https://*.x.com/*",
+    "https://twitter.com/*",
+    "https://*.twitter.com/*",
+    "https://www.instagram.com/*",
+    "https://*.instagram.com/*",
+    "https://www.facebook.com/*",
+    "https://*.facebook.com/*",
+    "https://www.reddit.com/*",
+    "https://*.reddit.com/*",
+    "http://127.0.0.1:8000/*",
+    "http://localhost:8000/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Terminator v2 Connector"
+  }
+}

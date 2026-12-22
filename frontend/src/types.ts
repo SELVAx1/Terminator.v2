@@ -1,22 +1,37 @@
 export type FrameworkName = 'fake' | 'adk' | 'agent_framework';
 
+export type PlatformKey = 'x' | 'instagram' | 'facebook' | 'reddit';
+
 export type RunStatus =
   | 'pending'
   | 'running'
   | 'awaiting_approval'
   | 'completed'
+  | 'stopped'
   | 'failed'
   | 'budget_exhausted'
   | 'timeout';
 
-export interface AccountRecord {
-  id: string;
-  platform: string;
-  label: string;
+export type AccountStatus =
+  | 'connected'
+  | 'expiring_soon'
+  | 'needs_reconnect'
+  | 'not_connected'
+  | 'expired'
+  | 'disconnected'
+  | 'error';
+
+export interface PlatformAccount {
+  id: string | null;
+  platform: PlatformKey;
+  display_name: string;
+  handle: string | null;
   expiry: string | null;
-  status: 'connected' | 'expired' | 'disconnected' | 'error';
-  created_at: string;
-  updated_at: string;
+  status: AccountStatus;
+  daily_action_count: number;
+  required_cookies: string[];
+  domain_allowlist: string[];
+  last_error: string | null;
 }
 
 export interface RunRecord {
@@ -24,6 +39,9 @@ export interface RunRecord {
   framework: FrameworkName;
   model_version: string;
   objective: string;
+  account_id: string | null;
+  platform: string | null;
+  step_budget: number;
   started_at: string;
   finished_at: string | null;
   status: RunStatus;
@@ -64,6 +82,17 @@ export interface ApprovalRecord {
   decision: 'approved' | 'rejected' | 'expired' | null;
 }
 
+export interface ResultRecord {
+  id: string;
+  run_id: string;
+  approval_id: string | null;
+  target_url: string;
+  platform: string;
+  verdict: 'removed' | 'still_visible' | 'unverified' | 'rejected' | 'failed';
+  evidence: string | null;
+  verified_at: string;
+}
+
 export interface ChatMessage {
   role: 'user' | 'assistant' | 'error';
   text: string;
@@ -75,4 +104,5 @@ export interface HealthInfo {
   storage_backend: string;
   frameworks: Record<FrameworkName, { available: boolean; implemented: boolean }>;
   gemini_key_configured: boolean;
+  encryption_key_configured: boolean;
 }
