@@ -14,7 +14,7 @@ from backend.agents.base import SHARED_SYSTEM_PROMPT, AgentRunner, AgentRunResul
 from backend.agents.instrumented_tools import InstrumentedToolSurface
 from backend.agents.tool_descriptions import TOOL_DESCRIPTIONS
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
 def build_adk_tools(tools: InstrumentedToolSurface) -> list[Any]:

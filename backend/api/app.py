@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from typing import Any, Literal
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -29,6 +30,9 @@ from backend.tools.surface import UniversalToolSurface
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 FIXTURES_DIR = ROOT_DIR / "fixtures"
 FRONTEND_DIST_DIR = ROOT_DIR / "frontend" / "dist"
+
+# Automatically load .env from repo root without overriding explicit process env vars.
+load_dotenv(ROOT_DIR / ".env", override=False)
 
 
 class CreateRunRequest(BaseModel):

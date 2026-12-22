@@ -89,7 +89,7 @@ async def test_adk_runner_fails_loudly_without_gemini_key(monkeypatch, local_fix
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     repo = MemoryRunRepository()
-    run = repo.create_run(RunRecord(framework="adk", model_version="gemini-2.5-flash", objective="x"))
+    run = repo.create_run(RunRecord(framework="adk", model_version="gemini-3.5-flash-lite", objective="x"))
     runner = AdkAgentRunner()
 
     async def noop_emit(_text: str) -> None:

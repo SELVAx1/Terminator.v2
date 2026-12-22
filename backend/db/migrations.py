@@ -84,19 +84,31 @@ def apply_migrations_to_connection(conn: Any, directory: Path = MIGRATIONS_DIR) 
 
 def run_migrations_cli() -> None:
     """Apply migrations against SUPABASE_DB_URL (requires psycopg)."""
+    from dotenv import load_dotenv
+
+    load_dotenv(MIGRATIONS_DIR.parent / ".env", override=False)
     db_url = os.environ.get("SUPABASE_DB_URL")
     if not db_url:
         raise RuntimeError(
             "SUPABASE_DB_URL is not set. Refusing to run migrations without an explicit target database."
         )
+    connect_fn = None
     try:
         import psycopg  # type: ignore[import-not-found]
-    except ImportError as exc:
-        raise RuntimeError(
-            "psycopg is required to run SQL migrations directly. Install with: pip install 'psycopg[binary]'"
-        ) from exc
 
-    with psycopg.connect(db_url) as conn:
+        connect_fn = psycopg.connect
+    except ImportError:
+        try:
+            import psycopg2  # type: ignore[import-not-found]
+
+            connect_fn = psycopg2.connect
+        except ImportError as exc:
+            raise RuntimeError(
+                "psycopg or psycopg2 is required to run SQL migrations directly. "
+                "Install with: pip install 'psycopg[binary]'"
+            ) from exc
+
+    with connect_fn(db_url) as conn:
         applied = apply_migrations_to_connection(conn)
     if applied:
         print(f"Applied migrations: {', '.join(applied)}")

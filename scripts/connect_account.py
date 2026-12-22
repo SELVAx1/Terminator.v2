@@ -20,6 +20,9 @@ from backend.tools.browser import BrowserSession
 
 
 async def main() -> None:
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
     if len(sys.argv) < 4:
         print("Usage: python scripts/connect_account.py <platform> <label> <login_url>")
         raise SystemExit(2)
