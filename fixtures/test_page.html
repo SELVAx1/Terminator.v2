@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Terminator v2 — Known DOM Test Page</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; line-height: 1.5; }
+    header, nav, main, aside, footer { border: 1px solid #ddd; padding: 12px; margin-bottom: 12px; border-radius: 6px; }
+    article { border: 1px solid #ccc; padding: 10px; margin: 8px 0; border-radius: 4px; }
+    .hidden-display { display: none; }
+    .hidden-visibility { visibility: hidden; }
+    .spacer { height: 1200px; background: linear-gradient(#fafafa, #eaeaea); padding: 12px; }
+    #modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.4); display: flex; align-items: center; justify-content: center; }
+    #modal-backdrop[hidden] { display: none; }
+    [role="dialog"] { background: #fff; padding: 20px; border-radius: 8px; max-width: 400px; }
+    .icon-only { width: 32px; height: 32px; padding: 4px; display: inline-flex; align-items: center; justify-content: center; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Demo Profile</h1>
+    <p id="status-line">Ready</p>
+    <!-- Empty containers that MUST be dropped by observe() -->
+    <div></div>
+    <div><span></span><div></div></div>
+    <section></section>
+  </header>
+
+  <nav aria-label="Primary navigation">
+    <a href="#posts">Posts</a>
+    <a href="#settings">Settings</a>
+    <button type="button" id="toggle-menu" aria-expanded="false">More options</button>
+    <div id="menu-panel" hidden>
+      <a href="#archive">Archive</a>
+    </div>
+  </nav>
+
+  <!-- Hidden nodes that MUST be dropped by observe() -->
+  <div class="hidden-display">
+    <button type="button">Hidden Display Button</button>
+    <p>Should never appear in observe output</p>
+  </div>
+  <div class="hidden-visibility">
+    <button type="button">Hidden Visibility Button</button>
+    <p>Invisible paragraph</p>
+  </div>
+  <div hidden>
+    <button type="button">Hidden Attribute Button</button>
+  </div>
+  <div aria-hidden="true">
+    <button type="button">Aria Hidden Button</button>
+    <p>Screen reader hidden text</p>
+  </div>
+
+  <main id="posts">
+    <h2>Recent Posts</h2>
+
+    <section aria-label="Search and filter">
+      <label for="search-input">Search posts</label>
+      <input id="search-input" type="search" placeholder="Filter by keyword" />
+
+      <label for="note-input">Compose note</label>
+      <input id="note-input" type="text" value="" placeholder="Write a note" />
+
+      <label>
+        <input id="include-replies" type="checkbox" checked />
+        Include replies
+      </label>
+
+      <label for="sort-select">Sort order</label>
+      <select id="sort-select">
+        <option value="newest" selected>Newest first</option>
+        <option value="oldest">Oldest first</option>
+      </select>
+
+      <button type="button" id="disabled-btn" disabled>Disabled Action</button>
+      <!-- Icon-only button with no accessible name (exercise screenshot()) -->
+      <button type="button" id="mystery-icon-btn" class="icon-only">
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="8" cy="8" r="6" fill="none" stroke="#333" stroke-width="2" />
+          <line x1="8" y1="4" x2="8" y2="12" stroke="#333" stroke-width="2" />
+        </svg>
+      </button>
+    </section>
+
+    <div id="post-list">
+      <article data-post-id="p1">
+        <h3>Post Alpha</h3>
+        <time datetime="2019-06-15T10:30:00Z">June 15, 2019</time>
+        <p>First sample post mentioning phone 555-0100.</p>
+        <a href="https://example.invalid/posts/p1">View post p1</a>
+        <button type="button" class="select-post" data-target="p1">Select Post Alpha</button>
+      </article>
+
+      <article data-post-id="p2">
+        <h3>Post Beta</h3>
+        <time datetime="2023-02-20T14:00:00Z">February 20, 2023</time>
+        <p>Second sample post about weekend hiking.</p>
+        <a href="https://example.invalid/posts/p2">View post p2</a>
+        <button type="button" class="select-post" data-target="p2">Select Post Beta</button>
+      </article>
+
+      <article data-post-id="p3">
+        <h3>Post Gamma</h3>
+        <time datetime="2019-11-01T08:15:00Z">November 1, 2019</time>
+        <p>Third sample post with an old reply.</p>
+        <a href="https://example.invalid/posts/p3">View post p3</a>
+        <button type="button" class="select-post" data-target="p3">Select Post Gamma</button>
+      </article>
+    </div>
+
+    <div id="delayed-zone">
+      <button type="button" id="trigger-delayed">Load delayed banner</button>
+    </div>
+
+    <div class="spacer">
+      <p>Scrollable filler section</p>
+    </div>
+    <p id="bottom-marker">Bottom of page reached</p>
+  </main>
+
+  <aside aria-label="Account summary">
+    <p>Total visible posts: 3</p>
+  </aside>
+
+  <footer id="settings">
+    <p>Local test fixture — no external network calls.</p>
+  </footer>
+
+  <div id="modal-backdrop" hidden>
+    <div role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+      <h2 id="dialog-title">Confirm Action</h2>
+      <p id="dialog-body">Are you sure?</p>
+      <button type="button" id="dialog-cancel">Cancel</button>
+      <button type="button" id="dialog-confirm">Confirm</button>
+    </div>
+  </div>
+
+  <script>
+    const statusLine = document.getElementById('status-line');
+    const toggleMenu = document.getElementById('toggle-menu');
+    const menuPanel = document.getElementById('menu-panel');
+    const modalBackdrop = document.getElementById('modal-backdrop');
+    const log = [];
+    window.__actionLog = log;
+
+    toggleMenu.addEventListener('click', () => {
+      const expanded = toggleMenu.getAttribute('aria-expanded') === 'true';
+      toggleMenu.setAttribute('aria-expanded', String(!expanded));
+      menuPanel.hidden = expanded;
+      statusLine.textContent = expanded ? 'Menu collapsed' : 'Menu expanded';
+      log.push({ type: 'toggle-menu', expanded: !expanded });
+    });
+
+    document.addEventListener('click', (e) => {
+      const btn = e.target.closest('.select-post');
+      if (btn) {
+        statusLine.textContent = 'Selected ' + btn.dataset.target;
+        log.push({ type: 'select-post', target: btn.dataset.target, label: btn.textContent.trim() });
+      }
+    });
+
+    document.getElementById('mystery-icon-btn').addEventListener('click', () => {
+      statusLine.textContent = 'Mystery icon clicked';
+      log.push({ type: 'mystery-icon' });
+    });
+
+    document.getElementById('note-input').addEventListener('input', (e) => {
+      log.push({ type: 'input', id: 'note-input', value: e.target.value });
+    });
+
+    document.getElementById('search-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        statusLine.textContent = 'Searched: ' + e.target.value;
+        log.push({ type: 'search-enter', value: e.target.value });
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !modalBackdrop.hidden) {
+        modalBackdrop.hidden = true;
+        statusLine.textContent = 'Dialog dismissed via Escape';
+        log.push({ type: 'escape-dialog' });
+      }
+    });
+
+    document.getElementById('dialog-cancel').addEventListener('click', () => {
+      modalBackdrop.hidden = true;
+      statusLine.textContent = 'Dialog cancelled';
+      log.push({ type: 'dialog-cancel' });
+    });
+
+    document.getElementById('dialog-confirm').addEventListener('click', () => {
+      modalBackdrop.hidden = true;
+      statusLine.textContent = 'Dialog confirmed';
+      log.push({ type: 'dialog-confirm' });
+    });
+
+    document.getElementById('trigger-delayed').addEventListener('click', () => {
+      setTimeout(() => {
+        if (!document.getElementById('delayed-banner')) {
+          const banner = document.createElement('div');
+          banner.id = 'delayed-banner';
+          banner.setAttribute('role', 'status');
+          banner.textContent = 'Delayed content loaded';
+          document.getElementById('delayed-zone').appendChild(banner);
+        }
+      }, 250);
+    });
+
+    // Deterministic DOM mutation helpers for testing stale-ref / DOM-drift protection
+    window.__testHelpers = {
+      insertPostAtTop(id = 'p0', title = 'Inserted Post Zero') {
+        const list = document.getElementById('post-list');
+        const article = document.createElement('article');
+        article.dataset.postId = id;
+        article.innerHTML = `
+          <h3>${title}</h3>
+          <p>Freshly inserted content</p>
+          <button type="button" class="select-post" data-target="${id}">Select ${title}</button>
+        `;
+        list.insertBefore(article, list.firstChild);
+      },
+      removePost(id = 'p1') {
+        const el = document.querySelector(`article[data-post-id="${id}"]`);
+        if (el) el.remove();
+      },
+      renameButton(postId, newText) {
+        const btn = document.querySelector(`button.select-post[data-target="${postId}"]`);
+        if (btn) btn.textContent = newText;
+      },
+      disableButton(postId) {
+        const btn = document.querySelector(`button.select-post[data-target="${postId}"]`);
+        if (btn) btn.disabled = true;
+      },
+      replaceButtonWithDifferentAction(postId, newTarget, newText) {
+        const btn = document.querySelector(`button.select-post[data-target="${postId}"]`);
+        if (btn) {
+          const replacement = document.createElement('button');
+          replacement.type = 'button';
+          replacement.className = 'select-post';
+          replacement.dataset.target = newTarget;
+          replacement.textContent = newText;
+          btn.replaceWith(replacement);
+        }
+      },
+      showDialog(bodyText = 'Unexpected confirmation dialog') {
+        document.getElementById('dialog-body').textContent = bodyText;
+        modalBackdrop.hidden = false;
+      },
+      injectInvisibleTrackingNode() {
+        const tracker = document.createElement('div');
+        tracker.style.display = 'none';
+        tracker.dataset.tracking = 'pixel';
+        document.body.appendChild(tracker);
+      }
+    };
+  </script>
+</body>
+</html>

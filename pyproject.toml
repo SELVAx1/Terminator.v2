@@ -1,0 +1,33 @@
+[project]
+name = "terminator-v2"
+version = "0.1.0"
+description = "Universal LLM-driven browser removal tool comparing Google ADK and Microsoft Agent Framework"
+requires-python = ">=3.11"
+dependencies = [
+    "playwright>=1.49.0",
+    "pydantic>=2.0.0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.34.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+]
+db = [
+    "supabase>=2.11.0",
+    "cryptography>=42.0.0",
+]
+adk = [
+    "google-adk",
+]
+agent-framework = [
+    "agent-framework",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
