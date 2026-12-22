@@ -166,7 +166,8 @@ export function App() {
     return () => window.clearInterval(id);
   }, [isRunLive]);
 
-  // Keyboard shortcuts: Escape closes modal/confirm; A/R answers pending approval card.
+  // Keyboard shortcuts: Escape closes modal/confirm; R rejects pending approval card.
+  // Item 7: Approve is explicit click only — A and Enter never approve.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
@@ -177,10 +178,7 @@ export function App() {
       const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
       if (pendingApproval && decidingId === null) {
-        if (e.key.toLowerCase() === 'a') {
-          e.preventDefault();
-          void handleApprovalDecision(pendingApproval.id, 'approved');
-        } else if (e.key.toLowerCase() === 'r') {
+        if (e.key.toLowerCase() === 'r') {
           e.preventDefault();
           void handleApprovalDecision(pendingApproval.id, 'rejected');
         }
@@ -536,12 +534,12 @@ export function App() {
                     </span>
                   </div>
                   <div className="session-meta">
-                    <div>Handle: {acc.handle ?? '—'}</div>
+                    <div>Handle: {acc.handle ?? 'handle unknown'}</div>
                     <div>
                       Expiry:{' '}
                       {acc.expiry ? new Date(acc.expiry).toLocaleDateString() : '—'}
                     </div>
-                    <div>Actions today: {acc.daily_action_count}</div>
+                    <div>Actions today: {acc.daily_action_count} / {acc.daily_action_limit}</div>
                     {acc.last_error && (
                       <div style={{ color: '#fca5a5', marginTop: 3 }}>{acc.last_error}</div>
                     )}
@@ -748,7 +746,7 @@ export function App() {
                       disabled={decided || decidingId === approval.id}
                       onClick={() => void handleApprovalDecision(approval.id, 'approved')}
                     >
-                      Approve<kbd>A</kbd>
+                      Approve
                     </button>
                     <button
                       type="button"
@@ -784,7 +782,7 @@ export function App() {
               onChange={(e) => setObjective(e.target.value)}
               placeholder={
                 pendingApproval
-                  ? 'Answer the approval card above before continuing (A = Approve, R = Reject)'
+                  ? 'Answer the approval card above before continuing (click Approve, or press R to Reject)'
                   : 'e.g. Clean up my replies on X from 2019'
               }
               aria-label="Objective"

@@ -1,7 +1,8 @@
-"""Playwright Chromium browser wrapper exposing CDP AX-tree snapshots and node actions."""
+"""Playwright Chromium browser wrapper with shared launch/context config."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any
 
 from playwright.async_api import (
@@ -16,6 +17,24 @@ from playwright.async_api import (
 from backend.tools.models import ToolError
 
 
+@dataclass(frozen=True)
+class BrowserContextConfig:
+    """Single shared browser configuration used identically by both the health probe and runs."""
+
+    launch_args: tuple[str, ...] = ("--disable-blink-features=AutomationControlled",)
+    user_agent: str = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    )
+    viewport: dict[str, int] = field(default_factory=lambda: {"width": 1280, "height": 800})
+    locale: str = "en-US"
+    timezone_id: str = "UTC"
+
+
+DEFAULT_BROWSER_CONFIG = BrowserContextConfig()
+
+
 class BrowserSession:
     """Manages a single Playwright browser context, page, and CDP session."""
 
@@ -23,11 +42,13 @@ class BrowserSession:
         self,
         *,
         headless: bool = True,
+        config: BrowserContextConfig = DEFAULT_BROWSER_CONFIG,
         viewport: dict[str, int] | None = None,
         storage_state: dict[str, Any] | None = None,
     ) -> None:
         self._headless = headless
-        self._viewport = viewport or {"width": 1280, "height": 800}
+        self.config = config
+        self._viewport = viewport if viewport is not None else dict(config.viewport)
         self._storage_state = storage_state
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
@@ -52,8 +73,16 @@ class BrowserSession:
             return
         try:
             self._playwright = await async_playwright().start()
-            self._browser = await self._playwright.chromium.launch(headless=self._headless)
-            ctx_kwargs: dict[str, Any] = {"viewport": self._viewport}
+            self._browser = await self._playwright.chromium.launch(
+                headless=self._headless,
+                args=list(self.config.launch_args),
+            )
+            ctx_kwargs: dict[str, Any] = {
+                "viewport": self._viewport,
+                "user_agent": self.config.user_agent,
+                "locale": self.config.locale,
+                "timezone_id": self.config.timezone_id,
+            }
             if self._storage_state is not None:
                 ctx_kwargs["storage_state"] = self._storage_state
             self._context = await self._browser.new_context(**ctx_kwargs)
@@ -99,11 +128,16 @@ class BrowserSession:
             raise ToolError(f"Could not resolve DOM node for backendNodeId={backend_node_id}")
         return str(object_id)
 
-    async def call_on_backend_node(self, backend_node_id: int, function_declaration: str, args: list[Any] | None = None) -> Any:
+    async def call_on_backend_node(
+        self,
+        backend_node_id: int,
+        function_declaration: str,
+        args: list[Any] | None = None,
+    ) -> Any:
         object_id = await self.resolve_backend_node_object_id(backend_node_id)
         try:
             call_args = [{"value": a} for a in (args or [])]
-            res = await self.cdp.send(
+            res = await self._cdp.send(  # type: ignore[union-attr]
                 "Runtime.callFunctionOn",
                 {
                     "objectId": object_id,

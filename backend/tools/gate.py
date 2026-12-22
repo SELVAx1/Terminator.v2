@@ -24,6 +24,14 @@ class ApprovalGate(ABC):
     async def request_removal(self, targets: list[RemovalTarget]) -> RemovalGateResult:
         """Mint a pending approval for the explicit targets and suspend or return status."""
 
+    def is_url_approved(self, url: str) -> bool:
+        """Return True iff `url` currently holds an unconsumed user approval."""
+        return False
+
+    def consume_approved_url(self, url: str) -> None:
+        """Consume the approval covering `url` after a successful destructive click."""
+        raise ApprovalGateError(f"No consumable approval exists for URL: {url}")
+
 
 class UnconfiguredApprovalGate(ApprovalGate):
     """Explicit stub that fails loudly when no real approval gate is wired."""

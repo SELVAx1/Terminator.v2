@@ -135,8 +135,8 @@ async def main() -> None:
             await page.get_by_role("region", name="Approval gate").wait_for(timeout=15000)
             await page.screenshot(path=str(out_dir / "addendum_approval.png"))
 
-            # Answer with keyboard 'a'!
-            await page.keyboard.press("a")
+            # Item 7: Approve requires an explicit click (A key must never approve).
+            await page.get_by_role("region", name="Approval gate").get_by_role("button", name="Approve").click()
             await page.locator(".run-header .badge", has_text="completed").wait_for(timeout=10000)
             await page.screenshot(path=str(out_dir / "addendum_completed.png"))
 

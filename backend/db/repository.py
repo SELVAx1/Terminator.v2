@@ -43,6 +43,9 @@ class RunRepository(ABC):
     def get_account_by_platform(self, platform: str) -> AccountRecord | None: ...
 
     @abstractmethod
+    def get_account_by_id(self, account_id: str) -> AccountRecord | None: ...
+
+    @abstractmethod
     def get_account_encrypted_state(self, platform: str) -> bytes | None: ...
 
     @abstractmethod
@@ -52,10 +55,14 @@ class RunRepository(ABC):
     def increment_account_daily_actions(self, platform: str, delta: int = 1) -> int: ...
 
     @abstractmethod
-    def create_extension_code(self, code: str, platform: str, expires_at: datetime) -> dict[str, Any]: ...
+    def create_extension_code(
+        self, code: str, platform: str, expires_at: datetime, *, session_id: str | None = None
+    ) -> dict[str, Any]: ...
 
     @abstractmethod
-    def consume_extension_code_atomically(self, code: str, platform: str) -> dict[str, Any]: ...
+    def consume_extension_code_atomically(
+        self, code: str, platform: str, *, session_id: str | None = None
+    ) -> dict[str, Any]: ...
 
     @abstractmethod
     def create_run(self, run: RunRecord) -> RunRecord: ...
@@ -152,6 +159,10 @@ class MemoryRunRepository(RunRepository):
                 return acc.model_copy(deep=True)
         return None
 
+    def get_account_by_id(self, account_id: str) -> AccountRecord | None:
+        rec = self._accounts.get(account_id)
+        return rec.model_copy(deep=True) if rec else None
+
     def get_account_encrypted_state(self, platform: str) -> bytes | None:
         acc = self.get_account_by_platform(platform)
         if acc is None:
@@ -175,10 +186,13 @@ class MemoryRunRepository(RunRepository):
         )
         return count
 
-    def create_extension_code(self, code: str, platform: str, expires_at: datetime) -> dict[str, Any]:
+    def create_extension_code(
+        self, code: str, platform: str, expires_at: datetime, *, session_id: str | None = None
+    ) -> dict[str, Any]:
         rec = {
             "code": code,
             "platform": platform.lower(),
+            "session_id": session_id,
             "minted_at": utc_now().isoformat(),
             "expires_at": expires_at.isoformat(),
             "consumed_at": None,
@@ -186,12 +200,16 @@ class MemoryRunRepository(RunRepository):
         self._extension_codes[code] = rec
         return dict(rec)
 
-    def consume_extension_code_atomically(self, code: str, platform: str) -> dict[str, Any]:
+    def consume_extension_code_atomically(
+        self, code: str, platform: str, *, session_id: str | None = None
+    ) -> dict[str, Any]:
         rec = self._extension_codes.get(code)
         if rec is None:
             raise KeyError("Invalid extension pairing code.")
         if rec["platform"] != platform.lower():
             raise RuntimeError(f"Pairing code is for '{rec['platform']}', not '{platform.lower()}'.")
+        if rec.get("session_id") is not None and rec["session_id"] != session_id:
+            raise RuntimeError("Extension pairing code belongs to a different browser session.")
         if rec["consumed_at"] is not None:
             raise RuntimeError("Extension pairing code has already been used.")
         now = utc_now()
@@ -311,7 +329,10 @@ class SupabaseRepository(RunRepository):
     def list_accounts(self) -> list[AccountRecord]:
         res = (
             self._client.table("accounts")
-            .select("id,platform,label,handle,expiry,status,daily_action_count,daily_action_date,last_error,created_at,updated_at")
+            .select(
+                "id,platform,label,handle,expiry,status,daily_action_count,"
+                "daily_action_date,daily_action_limit,last_error,created_at,updated_at"
+            )
             .order("platform")
             .execute()
         )
@@ -335,8 +356,26 @@ class SupabaseRepository(RunRepository):
     def get_account_by_platform(self, platform: str) -> AccountRecord | None:
         res = (
             self._client.table("accounts")
-            .select("id,platform,label,handle,expiry,status,daily_action_count,daily_action_date,last_error,created_at,updated_at")
+            .select(
+                "id,platform,label,handle,expiry,status,daily_action_count,"
+                "daily_action_date,daily_action_limit,last_error,created_at,updated_at"
+            )
             .eq("platform", platform.lower())
+            .limit(1)
+            .execute()
+        )
+        if not res.data:
+            return None
+        return AccountRecord.model_validate(res.data[0])
+
+    def get_account_by_id(self, account_id: str) -> AccountRecord | None:
+        res = (
+            self._client.table("accounts")
+            .select(
+                "id,platform,label,handle,expiry,status,daily_action_count,"
+                "daily_action_date,daily_action_limit,last_error,created_at,updated_at"
+            )
+            .eq("id", account_id)
             .limit(1)
             .execute()
         )
@@ -377,27 +416,34 @@ class SupabaseRepository(RunRepository):
         ).eq("id", acc.id).execute()
         return count
 
-    def create_extension_code(self, code: str, platform: str, expires_at: datetime) -> dict[str, Any]:
+    def create_extension_code(
+        self, code: str, platform: str, expires_at: datetime, *, session_id: str | None = None
+    ) -> dict[str, Any]:
         payload = {
             "code": code,
             "platform": platform.lower(),
+            "session_id": session_id,
             "minted_at": utc_now().isoformat(),
             "expires_at": expires_at.isoformat(),
         }
         res = self._client.table("extension_codes").insert(payload).execute()
         return dict(res.data[0])
 
-    def consume_extension_code_atomically(self, code: str, platform: str) -> dict[str, Any]:
+    def consume_extension_code_atomically(
+        self, code: str, platform: str, *, session_id: str | None = None
+    ) -> dict[str, Any]:
         now = utc_now()
-        res = (
+        query = (
             self._client.table("extension_codes")
             .update({"consumed_at": now.isoformat()})
             .eq("code", code)
             .eq("platform", platform.lower())
             .is_("consumed_at", "null")
             .gt("expires_at", now.isoformat())
-            .execute()
         )
+        if session_id is not None:
+            query = query.eq("session_id", session_id)
+        res = query.execute()
         if not res.data:
             existing = self._client.table("extension_codes").select("*").eq("code", code).limit(1).execute()
             if not existing.data:
@@ -405,6 +451,8 @@ class SupabaseRepository(RunRepository):
             row = existing.data[0]
             if row["platform"] != platform.lower():
                 raise RuntimeError(f"Pairing code is for '{row['platform']}', not '{platform.lower()}'.")
+            if row.get("session_id") is not None and row["session_id"] != session_id:
+                raise RuntimeError("Extension pairing code belongs to a different browser session.")
             if row.get("consumed_at") is not None:
                 raise RuntimeError("Extension pairing code has already been used.")
             raise RuntimeError("Extension pairing code has expired.")

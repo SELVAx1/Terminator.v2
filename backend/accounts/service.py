@@ -57,11 +57,15 @@ def _account_view_for_platform(
         }
 
     status = record.status
+    last_error = record.last_error
     if decrypt_failed:
         status = "needs_reconnect"
     elif has_ciphertext and record.expiry is not None:
         if record.expiry <= now:
-            status = "expired"
+            # Item 1: expired sessions report needs_reconnect (never expired / never deleted).
+            status = "needs_reconnect"
+            if not last_error:
+                last_error = f"Session expired on {record.expiry.date().isoformat()}."
         elif record.expiry - now < timedelta(hours=48) and status == "connected":
             status = "expiring_soon"
     elif not has_ciphertext and status in ("connected", "expiring_soon"):
@@ -79,9 +83,11 @@ def _account_view_for_platform(
         "expiry": record.expiry.isoformat() if record.expiry else None,
         "status": status,
         "daily_action_count": daily_count,
+        "daily_action_limit": record.daily_action_limit,
         "required_cookies": list(spec.required_cookies),
+        "primary_session_cookie": spec.primary_session_cookie,
         "domain_allowlist": list(spec.domain_allowlist),
-        "last_error": record.last_error,
+        "last_error": last_error,
     }
 
 
@@ -160,11 +166,13 @@ class AccountService:
             views.append(_account_view_for_platform(platform, rec, has_blob, decrypt_failed))
         return views
 
-    def mint_extension_code(self, platform: str) -> dict[str, Any]:
+    def mint_extension_code(self, platform: str, *, session_id: str | None = None) -> dict[str, Any]:
         spec = get_platform_spec(platform)
         code = secrets.token_urlsafe(12)
         expires_at = utc_now() + timedelta(seconds=PAIRING_CODE_TTL_SECONDS)
-        record = self._repo.create_extension_code(code, spec.key, expires_at)
+        record = self._repo.create_extension_code(
+            code, spec.key, expires_at, session_id=session_id
+        )
         return {
             "code": record["code"],
             "platform": record["platform"],
@@ -178,11 +186,14 @@ class AccountService:
         code: str,
         platform: str,
         cookies: list[dict[str, Any]],
+        session_id: str | None = None,
     ) -> dict[str, Any]:
         spec = get_platform_spec(platform)
-        # Single-use, 5-minute TTL, exact platform match enforced atomically in repo.
+        # Single-use, 5-minute TTL, exact platform AND requesting session match enforced atomically.
         try:
-            self._repo.consume_extension_code_atomically(code.strip(), spec.key)
+            self._repo.consume_extension_code_atomically(
+                code.strip(), spec.key, session_id=session_id
+            )
         except (KeyError, RuntimeError) as exc:
             raise AccountServiceError(str(exc)) from exc
 
@@ -266,11 +277,13 @@ class AccountService:
             )
 
         if record.expiry is not None and record.expiry <= utc_now():
-            # Explicit lifecycle trigger #2: session detected expired.
-            self._repo.delete_account_session(spec.key)
-            raise AccountServiceError(
-                f"{spec.display_name} session has expired and was cleared. Reconnect {spec.display_name} before running."
+            # Item 1: expiry MUST NEVER delete stored state or account row.
+            exp_date = record.expiry.date().isoformat()
+            msg = f"Session expired on {exp_date} ({record.expiry.isoformat()}). Reconnect {spec.display_name}."
+            self._repo.upsert_account(
+                record.model_copy(update={"status": "needs_reconnect", "last_error": msg})
             )
+            raise AccountServiceError(f"{spec.display_name} {msg}")
 
         try:
             decrypted = decrypt_session_state(blob)

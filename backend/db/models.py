@@ -52,6 +52,7 @@ class AccountRecord(BaseModel):
     status: AccountStatus = "not_connected"
     daily_action_count: int = 0
     daily_action_date: str | None = None
+    daily_action_limit: int = 30
     last_error: str | None = None
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)

@@ -53,14 +53,20 @@ def build_adk_tools(tools: InstrumentedToolSurface) -> list[Any]:
         return (await tools.wait(ms)).model_dump()
 
     async def screenshot() -> dict[str, Any]:
+        import base64
+        from google.genai import types
+
         shot = await tools.screenshot()
+        png_bytes = base64.b64decode(shot.data_base64)
+        # ADK 2.17 natively extracts google.genai.types.Part entries into FunctionResponse.parts
+        # so Gemini receives the real PNG image bytes multimodally, not just a metadata receipt.
         return {
             "url": shot.url,
             "mime_type": shot.mime_type,
             "width": shot.width,
             "height": shot.height,
             "byte_length": shot.byte_length,
-            "note": "Viewport PNG captured.",
+            "image_part": types.Part.from_bytes(data=png_bytes, mime_type=shot.mime_type),
         }
 
     async def extract(schema: dict[str, Any]) -> dict[str, Any]:

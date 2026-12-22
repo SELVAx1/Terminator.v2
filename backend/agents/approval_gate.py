@@ -17,7 +17,7 @@ from backend.db.models import (
     utc_now,
 )
 from backend.db.repository import RunRepository
-from backend.tools.gate import ApprovalGate
+from backend.tools.gate import ApprovalGate, ApprovalGateError
 from backend.tools.models import RemovalGateResult, RemovalTarget
 
 
@@ -45,9 +45,36 @@ class LiveApprovalGate(ApprovalGate):
     def approved_urls(self) -> frozenset[str]:
         return frozenset(self._approved_urls)
 
+    def is_url_approved(self, url: str) -> bool:
+        return url in self._approved_urls
+
+    def consume_approved_url(self, url: str) -> None:
+        if url not in self._approved_urls:
+            raise ApprovalGateError(f"URL is not in the approved set: {url}")
+        self._approved_urls.remove(url)
+
     async def request_removal(self, targets: list[RemovalTarget]) -> RemovalGateResult:
         if not targets:
             raise ValueError("request_removal requires at least one explicit target.")
+
+        # Item 5: Enforce daily action limit BEFORE minting any approval row.
+        if self._account_id:
+            acc = self._repo.get_account_by_id(self._account_id)
+            if acc is not None:
+                today = utc_now().date().isoformat()
+                used_today = acc.daily_action_count if acc.daily_action_date == today else 0
+                if used_today + len(targets) > acc.daily_action_limit:
+                    msg = (
+                        f"Refused: daily action limit reached for {acc.platform} "
+                        f"({used_today}/{acc.daily_action_limit} used today; "
+                        f"requesting {len(targets)} more would exceed the limit)."
+                    )
+                    await self._event_bus.publish(
+                        self._run_id,
+                        "message",
+                        {"role": "error", "text": msg, "timestamp": utc_now().isoformat()},
+                    )
+                    raise ApprovalGateError(msg)
 
         target_dicts = [t.model_dump() for t in targets]
         now = utc_now()

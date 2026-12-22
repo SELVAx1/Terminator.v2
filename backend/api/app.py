@@ -6,11 +6,12 @@ import asyncio
 import importlib.util
 import json
 import os
+import secrets
 from pathlib import Path
 from typing import Any, Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -32,7 +33,7 @@ from backend.agents.instrumented_tools import InstrumentedToolSurface, StepBudge
 from backend.db.crypto import EncryptionKeyError
 from backend.db.models import FrameworkName, RunRecord, utc_now
 from backend.db.repository import RunRepository, create_repository_from_env
-from backend.tools.browser import BrowserSession
+from backend.tools.browser import BrowserSession, DEFAULT_BROWSER_CONFIG
 from backend.tools.surface import UniversalToolSurface
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
@@ -149,22 +150,41 @@ def create_app(
         }
 
     @app.post("/api/accounts/{platform}/extension-code")
-    async def mint_extension_code(platform: str) -> dict[str, Any]:
+    async def mint_extension_code(platform: str, request: Request, response: Response) -> dict[str, Any]:
+        session_id = request.cookies.get("terminator_session_id") or secrets.token_urlsafe(24)
         try:
-            return account_service.mint_extension_code(platform)
+            data = account_service.mint_extension_code(platform, session_id=session_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        response.set_cookie(
+            key="terminator_session_id",
+            value=session_id,
+            httponly=True,
+            samesite="lax",
+            max_age=3600,
+        )
+        return data
 
     @app.post("/api/accounts/connect/extension")
-    async def connect_extension(body: ExtensionConnectRequest) -> dict[str, Any]:
+    async def connect_extension(body: ExtensionConnectRequest, request: Request) -> dict[str, Any]:
+        session_id = request.cookies.get("terminator_session_id")
+        if not session_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Missing browser session cookie. Request the pairing code from the same browser session.",
+            )
         try:
             account = await account_service.connect_via_extension(
                 code=body.code,
                 platform=body.platform,
                 cookies=body.cookies,
+                session_id=session_id,
             )
             return {"account": account}
-        except (ValueError, CookieValidationError, EncryptionKeyError, AccountServiceError) as exc:
+        except AccountServiceError as exc:
+            status_code = 403 if "different browser session" in str(exc) else 400
+            raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+        except (ValueError, CookieValidationError, EncryptionKeyError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/accounts/{platform}/connect/paste")
@@ -275,7 +295,11 @@ def create_app(
             running = store.update_run_status(run_id, "running")
             await bus.publish(run_id, "run_status", running.model_dump(mode="json"))
 
-            async with BrowserSession(headless=headless, storage_state=storage_state) as session:
+            async with BrowserSession(
+                headless=headless,
+                config=DEFAULT_BROWSER_CONFIG,
+                storage_state=storage_state,
+            ) as session:
                 surface = UniversalToolSurface(session, approval_gate=gate)
                 instrumented = InstrumentedToolSurface(
                     surface,

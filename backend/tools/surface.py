@@ -19,8 +19,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 import time
 from typing import Any, Literal
+
+_DESTRUCTIVE_NAME_RE = re.compile(r"\b(delete|remove|discard|confirm delete)\b", re.IGNORECASE)
 
 from backend.tools.browser import BrowserSession
 from backend.tools.gate import ApprovalGate, UnconfiguredApprovalGate
@@ -282,6 +285,22 @@ class UniversalToolSurface:
                 f"Cannot click ref '{ref}': element has no resolvable DOM node."
             )
 
+        # Item 2: Enforce approval gate strictly BEFORE dispatching any destructive or dialog click.
+        name_matches_destructive = bool(_DESTRUCTIVE_NAME_RE.search(entry.name or ""))
+        requires_approval = name_matches_destructive or entry.in_dialog
+        current_url = current.result.url
+        if requires_approval and not self._approval_gate.is_url_approved(current_url):
+            reason = (
+                f"target name {entry.name!r} matches destructive vocabulary"
+                if name_matches_destructive
+                else "target is inside a dialog/alertdialog"
+            )
+            raise ToolError(
+                f"Approval gate blocked click on ref '{ref}' ({entry.role} {entry.name!r}) "
+                f"at {current_url}: {reason}, and this URL is not in the approved set. "
+                "Call request_removal(targets) first."
+            )
+
         await self._session.call_on_backend_node(
             entry.backend_dom_node_id,
             """function() {
@@ -295,10 +314,9 @@ class UniversalToolSurface:
                 }
             }""",
         )
-        # Invalidate snapshot so the next click/type must observe the post-action state?
-        # Wait: keep snapshot ONLY if nothing mutated? No, safer to let observe() refresh after actions,
-        # OR verify against the previous snapshot (wait: clicking a toggle mutates aria-expanded so
-        # the next action will naturally fail unless observe() is called — AND clearing guarantees safety).
+        # Consume the approved URL so a second destructive click requires a fresh approval.
+        if requires_approval:
+            self._approval_gate.consume_approved_url(current_url)
         self._last_snapshot = None
         return ActionResult(
             ok=True,

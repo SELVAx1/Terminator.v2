@@ -67,18 +67,17 @@ def chrome_cookies_to_playwright(cookies: list[dict[str, Any]]) -> list[dict[str
     return mapped
 
 
-def _compute_expiry(auth_cookies: list[dict[str, Any]], now: datetime) -> tuple[datetime, str]:
-    """Compute expiry from auth cookie(s): cap at 90d, fallback 30d, reject < 10m remaining."""
-    cap = now + timedelta(days=MAX_EXPIRY_DAYS)
-    raw_expiries: list[float] = []
-    for c in auth_cookies:
-        exp = c.get("expires")
-        if isinstance(exp, (int, float)) and exp > 0:
-            raw_expiries.append(float(exp))
+def _compute_expiry(primary_cookie: dict[str, Any], now: datetime) -> tuple[datetime, str]:
+    """Compute expiry strictly from the platform's primary session cookie.
 
-    if raw_expiries:
-        earliest = datetime.fromtimestamp(min(raw_expiries), tz=timezone.utc)
-        expires_at = min(earliest, cap)
+    Capped at 90 days; falls back to 30 days when the cookie carries no expiry;
+    rejects when under 10 minutes remain.
+    """
+    cap = now + timedelta(days=MAX_EXPIRY_DAYS)
+    exp = primary_cookie.get("expires")
+    if isinstance(exp, (int, float)) and exp > 0:
+        raw_dt = datetime.fromtimestamp(float(exp), tz=timezone.utc)
+        expires_at = min(raw_dt, cap)
     else:
         expires_at = now + timedelta(days=FALLBACK_EXPIRY_DAYS)
 
@@ -86,7 +85,8 @@ def _compute_expiry(auth_cookies: list[dict[str, Any]], now: datetime) -> tuple[
     if remaining < timedelta(minutes=MIN_REMAINING_MINUTES):
         mins = max(0, int(remaining.total_seconds() // 60))
         raise CookieValidationError(
-            f"Auth cookie expires too soon ({mins} minute(s) left; minimum {MIN_REMAINING_MINUTES} minutes required)."
+            f"Primary session cookie '{primary_cookie.get('name')}' expires too soon "
+            f"({mins} minute(s) left; minimum {MIN_REMAINING_MINUTES} minutes required)."
         )
 
     status = "expiring_soon" if remaining < timedelta(hours=EXPIRING_SOON_HOURS) else "connected"
@@ -166,8 +166,8 @@ def validate_and_normalize_storage_state(
             f"Missing or empty required auth cookie(s) for {spec.display_name}: {', '.join(missing_or_empty)}"
         )
 
-    auth_cookies = [by_name[req] for req in spec.required_cookies]
-    expires_at, status = _compute_expiry(auth_cookies, current)
+    primary_cookie = by_name[spec.primary_session_cookie]
+    expires_at, status = _compute_expiry(primary_cookie, current)
 
     origins = parsed.get("origins") if isinstance(parsed.get("origins"), list) else []
     normalized_state = {"cookies": normalized_cookies, "origins": origins}

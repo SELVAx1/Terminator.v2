@@ -10,6 +10,7 @@ class PlatformSpec:
     key: str
     display_name: str
     required_cookies: tuple[str, ...]
+    primary_session_cookie: str
     domain_allowlist: tuple[str, ...]
     home_url: str
     login_url_markers: tuple[str, ...]
@@ -20,6 +21,7 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
         key="x",
         display_name="X",
         required_cookies=("auth_token", "ct0", "twid"),
+        primary_session_cookie="auth_token",
         domain_allowlist=(".x.com", "x.com", ".twitter.com", "twitter.com"),
         home_url="https://x.com/home",
         login_url_markers=("/i/flow/login", "/login", "/account/access"),
@@ -28,6 +30,7 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
         key="instagram",
         display_name="Instagram",
         required_cookies=("sessionid", "csrftoken", "ds_user_id"),
+        primary_session_cookie="sessionid",
         domain_allowlist=(".instagram.com", "instagram.com"),
         home_url="https://www.instagram.com/",
         login_url_markers=("/accounts/login", "/challenge"),
@@ -36,6 +39,7 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
         key="facebook",
         display_name="Facebook",
         required_cookies=("c_user", "xs", "datr"),
+        primary_session_cookie="c_user",
         domain_allowlist=(".facebook.com", "facebook.com"),
         home_url="https://www.facebook.com/",
         login_url_markers=("/login", "/checkpoint", "/recover"),
@@ -44,6 +48,7 @@ PLATFORM_SPECS: dict[str, PlatformSpec] = {
         key="reddit",
         display_name="Reddit",
         required_cookies=("reddit_session",),
+        primary_session_cookie="reddit_session",
         domain_allowlist=(".reddit.com", "reddit.com"),
         home_url="https://www.reddit.com/",
         login_url_markers=("/login", "/register"),

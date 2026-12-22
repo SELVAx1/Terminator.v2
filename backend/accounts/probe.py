@@ -1,20 +1,17 @@
-"""Throwaway-profile session health probe.
+"""Throwaway-profile session health probe using the shared BrowserContextConfig.
 
-Loads the candidate storageState in a fresh headless Chromium context, visits
-the platform home URL, and verifies it comes back logged in (not on a login wall).
+Reads the handle ONLY from explicit logged-in-user identity elements — never by
+scraping arbitrary @mentions from page body text. Returns None when uncertain.
 """
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
 from backend.accounts.platforms import get_platform_spec
-from backend.tools.browser import BrowserSession
-
-_HANDLE_RE = re.compile(r"@([A-Za-z0-9_.-]{2,40})")
+from backend.tools.browser import BrowserSession, DEFAULT_BROWSER_CONFIG
 
 
 @dataclass(frozen=True)
@@ -25,11 +22,56 @@ class HealthProbeResult:
     final_url: str | None = None
 
 
+_EXPLICIT_HANDLE_JS = r"""
+(platform) => {
+  const cleanHandle = (raw) => {
+    if (!raw) return null;
+    const trimmed = String(raw).trim().replace(/^\/+/, '').replace(/\/.*$/, '');
+    if (!trimmed) return null;
+    return trimmed.startsWith('@') ? trimmed : '@' + trimmed;
+  };
+  // Generic explicit current-user metadata attributes.
+  const meta = document.querySelector('meta[name="current-user-handle"]');
+  if (meta && meta.content) return cleanHandle(meta.content);
+  const explicitEl = document.querySelector('[data-current-user-handle], [data-testid="logged-in-user-handle"]');
+  if (explicitEl) {
+    const val = explicitEl.getAttribute('data-current-user-handle') || explicitEl.textContent;
+    const h = cleanHandle(val);
+    if (h) return h;
+  }
+  // X logged-in owner profile nav link.
+  if (platform === 'x') {
+    const profileLink = document.querySelector('a[data-testid="AppTabBar_Profile_Link"][href]');
+    if (profileLink) {
+      const href = profileLink.getAttribute('href') || '';
+      const seg = href.replace(/^\/+/, '').split('/')[0];
+      if (seg && !['home', 'explore', 'notifications', 'messages', 'settings', 'i'].includes(seg)) {
+        return '@' + seg;
+      }
+    }
+  }
+  // Reddit explicit current-user attribute when rendered.
+  if (platform === 'reddit') {
+    const userDrawer = document.querySelector('shreddit-app[user-name]');
+    if (userDrawer) {
+      const u = userDrawer.getAttribute('user-name');
+      if (u) return 'u/' + u.replace(/^u\//, '');
+    }
+  }
+  return null;
+}
+"""
+
+
 async def run_health_probe(platform: str, storage_state: dict[str, Any]) -> HealthProbeResult:
-    """Open the platform home page in a throwaway Playwright context and verify logged-in state."""
+    """Open the platform home page in a throwaway Playwright context using DEFAULT_BROWSER_CONFIG."""
     spec = get_platform_spec(platform)
     try:
-        async with BrowserSession(headless=True, storage_state=storage_state) as session:
+        async with BrowserSession(
+            headless=True,
+            config=DEFAULT_BROWSER_CONFIG,
+            storage_state=storage_state,
+        ) as session:
             page = session.page
             await page.goto(spec.home_url, wait_until="domcontentloaded", timeout=20000)
             try:
@@ -49,7 +91,6 @@ async def run_health_probe(platform: str, storage_state: dict[str, Any]) -> Heal
                         reason=f"Redirected to sign-in or challenge page ({final_url}).",
                     )
 
-            # Generic check for visible password input indicating a login wall.
             password_inputs = await page.locator("input[type='password']:visible").count()
             if password_inputs > 0:
                 return HealthProbeResult(
@@ -60,10 +101,7 @@ async def run_health_probe(platform: str, storage_state: dict[str, Any]) -> Heal
 
             handle: str | None = None
             try:
-                text = await page.evaluate("() => (document.body ? document.body.innerText.slice(0, 4000) : '')")
-                match = _HANDLE_RE.search(text or "")
-                if match:
-                    handle = "@" + match.group(1)
+                handle = await page.evaluate(_EXPLICIT_HANDLE_JS, spec.key)
             except Exception:
                 handle = None
 

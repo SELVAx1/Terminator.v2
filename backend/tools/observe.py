@@ -136,6 +136,7 @@ class InternalRefEntry:
     state: dict[str, Any]
     url: str
     snapshot_hash: str
+    in_dialog: bool = False
 
 
 @dataclass
@@ -230,7 +231,7 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
     if not roots and ax_nodes:
         roots = [str(ax_nodes[0].get("nodeId", ""))]
 
-    raw_items: list[tuple[str, str, str, dict[str, Any], int, int | None]] = []
+    raw_items: list[tuple[str, str, str, dict[str, Any], int, int | None, bool]] = []
     sibling_counts: dict[tuple[str, str, str], int] = {}
 
     def walk(
@@ -238,6 +239,7 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
         depth: int,
         parent_path: str,
         absorbed_ancestor_name: str | None,
+        in_dialog: bool = False,
     ) -> None:
         node = nodes_by_id.get(node_id)
         if not node:
@@ -262,7 +264,7 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
         # Blink often flags layout wrappers ignored while child controls remain accessible.
         if ignored:
             for cid in child_ids:
-                walk(cid, depth, parent_path, absorbed_ancestor_name)
+                walk(cid, depth, parent_path, absorbed_ancestor_name, in_dialog)
             return
 
         # Drop purely structural/inline-box leaves.
@@ -281,7 +283,7 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
             occ = sibling_counts.get(key, 0)
             sibling_counts[key] = occ + 1
             ref = _stable_ref(parent_path, "text", name, occ)
-            raw_items.append((ref, "text", name, {}, depth, node.get("backendDOMNodeId")))
+            raw_items.append((ref, "text", name, {}, depth, node.get("backendDOMNodeId"), in_dialog))
             return
 
         # Interactive elements: ALWAYS keep (even with empty name, for icon-only controls!).
@@ -291,20 +293,20 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
             occ = sibling_counts.get(key, 0)
             sibling_counts[key] = occ + 1
             ref = _stable_ref(parent_path, role_lower, name, occ)
-            raw_items.append((ref, role_lower, name, state, depth, node.get("backendDOMNodeId")))
+            raw_items.append((ref, role_lower, name, state, depth, node.get("backendDOMNodeId"), in_dialog))
 
             # Recurse into children only for composite interactive widgets like combobox/listbox
             # so options remain observable; skip redundant StaticText inside simple buttons/links.
             if role_lower in ("combobox", "listbox", "radiogroup"):
                 next_path = f"{parent_path}/{ref}"
                 for cid in child_ids:
-                    walk(cid, depth + 1, next_path, name or absorbed_ancestor_name)
+                    walk(cid, depth + 1, next_path, name or absorbed_ancestor_name, in_dialog)
             else:
                 next_absorbed = name if role_lower in NAME_ABSORBING_ROLES else absorbed_ancestor_name
                 if role_lower not in NAME_ABSORBING_ROLES:
                     next_path = f"{parent_path}/{ref}"
                     for cid in child_ids:
-                        walk(cid, depth + 1, next_path, next_absorbed)
+                        walk(cid, depth + 1, next_path, next_absorbed, in_dialog)
             return
 
         # Landmarks & meaningful semantic containers: keep if they have content (name or emitted child).
@@ -317,16 +319,17 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
             occ = sibling_counts.get(key, 0)
             sibling_counts[key] = occ + 1
             ref = _stable_ref(parent_path, role_lower, name, occ)
+            child_in_dialog = in_dialog or role_lower in ("dialog", "alertdialog")
 
             insert_at = len(raw_items)
             # Placeholder to preserve pre-order; removed if landmark turns out completely empty.
-            raw_items.append((ref, role_lower, name, state, depth, node.get("backendDOMNodeId")))
+            raw_items.append((ref, role_lower, name, state, depth, node.get("backendDOMNodeId"), child_in_dialog))
             child_start = len(raw_items)
 
             next_path = f"{parent_path}/{ref}"
             next_absorbed = name if (role_lower in NAME_ABSORBING_ROLES and name) else absorbed_ancestor_name
             for cid in child_ids:
-                walk(cid, depth + 1, next_path, next_absorbed)
+                walk(cid, depth + 1, next_path, next_absorbed, child_in_dialog)
 
             has_emitted_children = len(raw_items) > child_start
             if not name and not has_emitted_children:
@@ -338,7 +341,7 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
         # just traverse children at the same depth so empty containers vanish completely.
         if role in CONTAINER_ROLES or role_lower in {r.lower() for r in CONTAINER_ROLES}:
             for cid in child_ids:
-                walk(cid, depth, parent_path, absorbed_ancestor_name)
+                walk(cid, depth, parent_path, absorbed_ancestor_name, in_dialog)
             return
 
         # Unknown semantic role (e.g., figure, time, img): keep only if named or has visible children.
@@ -348,27 +351,27 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
             occ = sibling_counts.get(key, 0)
             sibling_counts[key] = occ + 1
             ref = _stable_ref(parent_path, role_lower, name, occ)
-            raw_items.append((ref, role_lower, name, state, depth, node.get("backendDOMNodeId")))
+            raw_items.append((ref, role_lower, name, state, depth, node.get("backendDOMNodeId"), in_dialog))
             if role_lower not in ("img", "image"):
                 next_path = f"{parent_path}/{ref}"
                 for cid in child_ids:
-                    walk(cid, depth + 1, next_path, name)
+                    walk(cid, depth + 1, next_path, name, in_dialog)
         else:
             for cid in child_ids:
-                walk(cid, depth, parent_path, absorbed_ancestor_name)
+                walk(cid, depth, parent_path, absorbed_ancestor_name, in_dialog)
 
     for root_id in roots:
-        walk(root_id, 0, "", None)
+        walk(root_id, 0, "", None, False)
 
     snap_hash = _snapshot_hash(
         url,
         title,
-        [(r, role, name, state, bid) for r, role, name, state, _, bid in raw_items],
+        [(r, role, name, state, bid) for r, role, name, state, _, bid, _ in raw_items],
     )
 
     elements: list[ElementNode] = []
     entries_by_ref: dict[str, InternalRefEntry] = {}
-    for idx, (ref, role, name, state, depth, backend_id) in enumerate(raw_items, start=1):
+    for idx, (ref, role, name, state, depth, backend_id, in_dlg) in enumerate(raw_items, start=1):
         elements.append(
             ElementNode(
                 index=idx,
@@ -388,6 +391,7 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
             state=state,
             url=url,
             snapshot_hash=snap_hash,
+            in_dialog=in_dlg,
         )
 
     lines = [

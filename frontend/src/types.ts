@@ -29,6 +29,7 @@ export interface PlatformAccount {
   expiry: string | null;
   status: AccountStatus;
   daily_action_count: number;
+  daily_action_limit: number;
   required_cookies: string[];
   domain_allowlist: string[];
   last_error: string | null;
