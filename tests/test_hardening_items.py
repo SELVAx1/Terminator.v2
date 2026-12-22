@@ -138,12 +138,20 @@ async def test_item2_click_enforces_approval_gate_for_destructive_and_dialog(
         assert gate.approval_state(local_fixture_url) == "armed"
         assert await session.page.locator("#delete-confirm-backdrop").is_visible()
 
-        # Click Confirm inside the dialog -> row is gone, approval transitions armed -> acted.
+        # Click Confirm inside the dialog -> row is gone, state transitions armed -> acted
+        # (NOT consumed until verification succeeds!).
         obs = await tools.observe()
         confirm_btn = next(e for e in obs.elements if e.role == "button" and e.name == "Confirm")
         await tools.click(confirm_btn.ref)
         assert await session.page.locator('article[data-post-id="p1"]').count() == 0
         assert gate.approval_state(local_fixture_url) == "acted"
+        assert gate.is_url_approved(local_fixture_url)
+        assert not gate.is_url_consumed(local_fixture_url)
+
+        # Verification success consumes the approval.
+        gate.record_verification(local_fixture_url, verdict="removed", evidence="row p1 removed")
+        assert gate.is_url_consumed(local_fixture_url)
+        assert not gate.is_url_approved(local_fixture_url)
 
 
 # --- ITEM 3 ---

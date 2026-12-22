@@ -25,6 +25,9 @@ class AgentRunResult:
     summary: str
     tokens_in: int = 0
     tokens_out: int = 0
+    model_calls: int = 0
+    sdk_response_id: str | None = None
+    sdk_session_id: str | None = None
 
 
 EmitMessageFn = Callable[[str], Awaitable[None]]

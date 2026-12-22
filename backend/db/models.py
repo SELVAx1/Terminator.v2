@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
-FrameworkName = Literal["fake", "adk", "agent_framework"]
+FrameworkName = Literal["fake", "baseline", "adk", "agent_framework"]
 RunStatus = Literal[
     "pending",
     "running",

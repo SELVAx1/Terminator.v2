@@ -1,0 +1,152 @@
+"""Microsoft Agent Framework arm using the native agent-framework-gemini provider.
+
+Uses agent_framework.Agent + agent_framework.tool + agent_framework_gemini.GeminiChatClient
+(no OpenAI translation layer, no meta package, no azure-ai-projects).
+Fails loudly (never skips or stubs) when dependencies or GEMINI_API_KEY are absent.
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+from typing import Any
+
+from backend.agents.adk_agent import DEFAULT_GEMINI_MODEL
+from backend.agents.base import SHARED_SYSTEM_PROMPT, AgentRunner, AgentRunResult, EmitMessageFn
+from backend.agents.instrumented_tools import InstrumentedToolSurface
+from backend.agents.tool_descriptions import TOOL_DESCRIPTIONS
+
+
+def build_agent_framework_tools(tools: InstrumentedToolSurface) -> list[Any]:
+    """Wrap the exact 11 universal tools with agent_framework.tool and shared descriptions."""
+    from agent_framework import tool
+
+    @tool(name="goto", description=TOOL_DESCRIPTIONS["goto"])
+    async def goto(url: str) -> dict[str, Any]:
+        return (await tools.goto(url)).model_dump()
+
+    @tool(name="observe", description=TOOL_DESCRIPTIONS["observe"])
+    async def observe() -> dict[str, Any]:
+        res = await tools.observe()
+        return {
+            "url": res.url,
+            "title": res.title,
+            "snapshot_hash": res.snapshot_hash,
+            "element_count": res.element_count,
+            "tree": res.formatted,
+        }
+
+    @tool(name="click", description=TOOL_DESCRIPTIONS["click"])
+    async def click(ref: str) -> dict[str, Any]:
+        return (await tools.click(ref)).model_dump()
+
+    @tool(name="type", description=TOOL_DESCRIPTIONS["type"])
+    async def type_text(ref: str, text: str) -> dict[str, Any]:
+        return (await tools.type(ref, text)).model_dump()
+
+    @tool(name="press", description=TOOL_DESCRIPTIONS["press"])
+    async def press(key: str) -> dict[str, Any]:
+        return (await tools.press(key)).model_dump()
+
+    @tool(name="scroll", description=TOOL_DESCRIPTIONS["scroll"])
+    async def scroll(direction: str = "down", amount: int = 500) -> dict[str, Any]:
+        return (await tools.scroll(direction, amount)).model_dump()  # type: ignore[arg-type]
+
+    @tool(name="wait_for", description=TOOL_DESCRIPTIONS["wait_for"])
+    async def wait_for(condition: str, timeout: int = 5000) -> dict[str, Any]:
+        return (await tools.wait_for(condition, timeout)).model_dump()
+
+    @tool(name="wait", description=TOOL_DESCRIPTIONS["wait"])
+    async def wait(ms: int) -> dict[str, Any]:
+        return (await tools.wait(ms)).model_dump()
+
+    @tool(name="screenshot", description=TOOL_DESCRIPTIONS["screenshot"])
+    async def screenshot() -> dict[str, Any]:
+        shot = await tools.screenshot()
+        return {
+            "url": shot.url,
+            "mime_type": shot.mime_type,
+            "width": shot.width,
+            "height": shot.height,
+            "byte_length": shot.byte_length,
+            "data_base64": shot.data_base64,
+        }
+
+    @tool(name="extract", description=TOOL_DESCRIPTIONS["extract"])
+    async def extract(schema: dict[str, Any]) -> dict[str, Any]:
+        return (await tools.extract(schema)).model_dump()
+
+    @tool(name="request_removal", description=TOOL_DESCRIPTIONS["request_removal"])
+    async def request_removal(targets: list[dict[str, str]]) -> dict[str, Any]:
+        return (await tools.request_removal(targets)).model_dump()
+
+    return [
+        goto,
+        observe,
+        click,
+        type_text,
+        press,
+        scroll,
+        wait_for,
+        wait,
+        screenshot,
+        extract,
+        request_removal,
+    ]
+
+
+class AgentFrameworkRunner(AgentRunner):
+    """Microsoft Agent Framework runtime arm using native GeminiChatClient."""
+
+    framework = "agent_framework"
+
+    def __init__(self, *, model_version: str | None = None) -> None:
+        self.model_version = model_version or os.environ.get("TERMINATOR_MODEL") or DEFAULT_GEMINI_MODEL
+
+    async def run(
+        self,
+        *,
+        objective: str,
+        tools: InstrumentedToolSurface,
+        emit_message: EmitMessageFn,
+    ) -> AgentRunResult:
+        api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        if not api_key:
+            raise RuntimeError(
+                "GEMINI_API_KEY (or GOOGLE_API_KEY) is not set. "
+                "The Agent Framework arm requires a Gemini API key."
+            )
+
+        from agent_framework import Agent
+        from agent_framework_gemini import GeminiChatClient
+
+        client = GeminiChatClient(api_key=api_key, model=self.model_version)
+        af_tools = build_agent_framework_tools(tools)
+        agent = Agent(
+            client=client,
+            name="terminator_af_agent",
+            instructions=SHARED_SYSTEM_PROMPT,
+            tools=af_tools,
+            default_options={"temperature": 0.0},
+        )
+
+        response = await agent.run(objective)
+        text = (getattr(response, "text", None) or "").strip()
+        if text:
+            await emit_message(text)
+
+        usage = getattr(response, "usage_details", None) or {}
+        tokens_in = int(usage.get("input_token_count", 0) or 0)
+        tokens_out = int(usage.get("output_token_count", 0) or 0)
+        sdk_response_id = getattr(response, "response_id", None)
+        # Approximate model call count from tool rounds + final response if SDK doesn't expose it.
+        model_calls = max(1, tools.step_count + 1)
+
+        return AgentRunResult(
+            summary=text or "Agent Framework run completed.",
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            model_calls=model_calls,
+            sdk_response_id=str(sdk_response_id) if sdk_response_id else None,
+            sdk_session_id=None,
+        )

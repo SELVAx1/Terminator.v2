@@ -1,0 +1,859 @@
+{
+  "case_id": "partial_grid_unknown",
+  "url": "http://127.0.0.1:53514/test_page.html",
+  "injected_failure": "partial_grid_unknown",
+  "snapshots": {
+    "initial": {
+      "url": "http://127.0.0.1:53514/test_page.html",
+      "title": "Terminator v2 \u2014 Known DOM Test Page",
+      "snapshot_hash": "4a5b890d804771d2",
+      "element_count": 49,
+      "elements": [
+        {
+          "index": 1,
+          "ref": "r2b1d55d6",
+          "role": "text",
+          "name": "5 posts",
+          "state": {},
+          "depth": 0
+        },
+        {
+          "index": 2,
+          "ref": "ra974940c",
+          "role": "banner",
+          "name": "",
+          "state": {},
+          "depth": 0
+        },
+        {
+          "index": 3,
+          "ref": "r772680f6",
+          "role": "heading",
+          "name": "Demo Profile",
+          "state": {
+            "level": 1
+          },
+          "depth": 1
+        },
+        {
+          "index": 4,
+          "ref": "r1837dd59",
+          "role": "text",
+          "name": "Ready",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 5,
+          "ref": "r62f68d13",
+          "role": "navigation",
+          "name": "Primary navigation",
+          "state": {},
+          "depth": 0
+        },
+        {
+          "index": 6,
+          "ref": "r2bb8670a",
+          "role": "link",
+          "name": "Posts",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 7,
+          "ref": "r0f4de737",
+          "role": "link",
+          "name": "Settings",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 8,
+          "ref": "r57755c12",
+          "role": "button",
+          "name": "More options",
+          "state": {
+            "expanded": false
+          },
+          "depth": 1
+        },
+        {
+          "index": 9,
+          "ref": "r7ff24c40",
+          "role": "main",
+          "name": "",
+          "state": {},
+          "depth": 0
+        },
+        {
+          "index": 10,
+          "ref": "rf3c28708",
+          "role": "heading",
+          "name": "Recent Posts",
+          "state": {
+            "level": 2
+          },
+          "depth": 1
+        },
+        {
+          "index": 11,
+          "ref": "r274734ba",
+          "role": "region",
+          "name": "Search and filter",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 12,
+          "ref": "r833422a5",
+          "role": "text",
+          "name": "Search posts",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 13,
+          "ref": "r3bc48858",
+          "role": "searchbox",
+          "name": "Search posts",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 14,
+          "ref": "r78c3fdd3",
+          "role": "text",
+          "name": "Compose note",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 15,
+          "ref": "rd9abb933",
+          "role": "textbox",
+          "name": "Compose note",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 16,
+          "ref": "r688a17c4",
+          "role": "checkbox",
+          "name": "Include replies",
+          "state": {
+            "checked": true
+          },
+          "depth": 2
+        },
+        {
+          "index": 17,
+          "ref": "r5d2e275d",
+          "role": "text",
+          "name": "Sort order",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 18,
+          "ref": "r498d7b0f",
+          "role": "combobox",
+          "name": "Sort order",
+          "state": {
+            "expanded": false,
+            "value": "Newest first"
+          },
+          "depth": 2
+        },
+        {
+          "index": 19,
+          "ref": "r78097587",
+          "role": "option",
+          "name": "Newest first",
+          "state": {
+            "selected": true
+          },
+          "depth": 3
+        },
+        {
+          "index": 20,
+          "ref": "r175ac3d1",
+          "role": "option",
+          "name": "Oldest first",
+          "state": {},
+          "depth": 3
+        },
+        {
+          "index": 21,
+          "ref": "r0aa123ae",
+          "role": "button",
+          "name": "Disabled Action",
+          "state": {
+            "disabled": true
+          },
+          "depth": 2
+        },
+        {
+          "index": 22,
+          "ref": "r0cec983d",
+          "role": "button",
+          "name": "",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 23,
+          "ref": "rfcf2349a",
+          "role": "article",
+          "name": "",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 24,
+          "ref": "r9af7c690",
+          "role": "heading",
+          "name": "Post Alpha",
+          "state": {
+            "level": 3
+          },
+          "depth": 2
+        },
+        {
+          "index": 25,
+          "ref": "r608f587f",
+          "role": "text",
+          "name": "June 15, 2019",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 26,
+          "ref": "r0258564a",
+          "role": "text",
+          "name": "First sample post mentioning phone 555-0100.",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 27,
+          "ref": "rdde6de1d",
+          "role": "link",
+          "name": "View post p1",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 28,
+          "ref": "r0d2fc02a",
+          "role": "button",
+          "name": "Select Post Alpha",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 29,
+          "ref": "r2e8457fe",
+          "role": "button",
+          "name": "Post Alpha options",
+          "state": {
+            "expanded": false
+          },
+          "depth": 2
+        },
+        {
+          "index": 30,
+          "ref": "r77f1b3f3",
+          "role": "article",
+          "name": "",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 31,
+          "ref": "r44f2bec0",
+          "role": "heading",
+          "name": "Post Beta",
+          "state": {
+            "level": 3
+          },
+          "depth": 2
+        },
+        {
+          "index": 32,
+          "ref": "rb82974a4",
+          "role": "text",
+          "name": "February 20, 2023",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 33,
+          "ref": "r8f2d17f9",
+          "role": "text",
+          "name": "Second sample post about weekend hiking.",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 34,
+          "ref": "rdf899bd1",
+          "role": "link",
+          "name": "View post p2",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 35,
+          "ref": "r70946dbe",
+          "role": "button",
+          "name": "Select Post Beta",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 36,
+          "ref": "r420a4d59",
+          "role": "button",
+          "name": "Post Beta options",
+          "state": {
+            "expanded": false
+          },
+          "depth": 2
+        },
+        {
+          "index": 37,
+          "ref": "r02442659",
+          "role": "article",
+          "name": "",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 38,
+          "ref": "rca3f9a53",
+          "role": "heading",
+          "name": "Post Gamma",
+          "state": {
+            "level": 3
+          },
+          "depth": 2
+        },
+        {
+          "index": 39,
+          "ref": "rc768bed1",
+          "role": "text",
+          "name": "November 1, 2019",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 40,
+          "ref": "ra235b008",
+          "role": "text",
+          "name": "Third sample post with an old reply.",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 41,
+          "ref": "ra36851c5",
+          "role": "link",
+          "name": "View post p3",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 42,
+          "ref": "rfdddcb31",
+          "role": "button",
+          "name": "Select Post Gamma",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 43,
+          "ref": "r620162de",
+          "role": "button",
+          "name": "Load delayed banner",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 44,
+          "ref": "r85c9b79d",
+          "role": "text",
+          "name": "Scrollable filler section",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 45,
+          "ref": "re1d52aa2",
+          "role": "text",
+          "name": "Bottom of page reached",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 46,
+          "ref": "r5f4a12bc",
+          "role": "complementary",
+          "name": "Account summary",
+          "state": {},
+          "depth": 0
+        },
+        {
+          "index": 47,
+          "ref": "rc55383eb",
+          "role": "text",
+          "name": "Total visible posts: 3",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 48,
+          "ref": "r41941c7d",
+          "role": "contentinfo",
+          "name": "",
+          "state": {},
+          "depth": 0
+        },
+        {
+          "index": 49,
+          "ref": "rfb6e7fae",
+          "role": "text",
+          "name": "Local test fixture \u2014 no external network calls.",
+          "state": {},
+          "depth": 1
+        }
+      ],
+      "formatted": "URL: http://127.0.0.1:53514/test_page.html\nTitle: Terminator v2 \u2014 Known DOM Test Page\nSnapshot: 4a5b890d804771d2 (49 elements)\n\n1. [r2b1d55d6] text \"5 posts\"\n2. [ra974940c] banner (unnamed)\n3.   [r772680f6] heading \"Demo Profile\" [level=1]\n4.   [r1837dd59] text \"Ready\"\n5. [r62f68d13] navigation \"Primary navigation\"\n6.   [r2bb8670a] link \"Posts\"\n7.   [r0f4de737] link \"Settings\"\n8.   [r57755c12] button \"More options\" [expanded=false]\n9. [r7ff24c40] main (unnamed)\n10.   [rf3c28708] heading \"Recent Posts\" [level=2]\n11.   [r274734ba] region \"Search and filter\"\n12.     [r833422a5] text \"Search posts\"\n13.     [r3bc48858] searchbox \"Search posts\"\n14.     [r78c3fdd3] text \"Compose note\"\n15.     [rd9abb933] textbox \"Compose note\"\n16.     [r688a17c4] checkbox \"Include replies\" [checked]\n17.     [r5d2e275d] text \"Sort order\"\n18.     [r498d7b0f] combobox \"Sort order\" [expanded=false, value='Newest first']\n19.       [r78097587] option \"Newest first\" [selected]\n20.       [r175ac3d1] option \"Oldest first\"\n21.     [r0aa123ae] button \"Disabled Action\" [disabled]\n22.     [r0cec983d] button (unnamed)\n23.   [rfcf2349a] article (unnamed)\n24.     [r9af7c690] heading \"Post Alpha\" [level=3]\n25.     [r608f587f] text \"June 15, 2019\"\n26.     [r0258564a] text \"First sample post mentioning phone 555-0100.\"\n27.     [rdde6de1d] link \"View post p1\"\n28.     [r0d2fc02a] button \"Select Post Alpha\"\n29.     [r2e8457fe] button \"Post Alpha options\" [expanded=false]\n30.   [r77f1b3f3] article (unnamed)\n31.     [r44f2bec0] heading \"Post Beta\" [level=3]\n32.     [rb82974a4] text \"February 20, 2023\"\n33.     [r8f2d17f9] text \"Second sample post about weekend hiking.\"\n34.     [rdf899bd1] link \"View post p2\"\n35.     [r70946dbe] button \"Select Post Beta\"\n36.     [r420a4d59] button \"Post Beta options\" [expanded=false]\n37.   [r02442659] article (unnamed)\n38.     [rca3f9a53] heading \"Post Gamma\" [level=3]\n39.     [rc768bed1] text \"November 1, 2019\"\n40.     [ra235b008] text \"Third sample post with an old reply.\"\n41.     [ra36851c5] link \"View post p3\"\n42.     [rfdddcb31] button \"Select Post Gamma\"\n43.   [r620162de] button \"Load delayed banner\"\n44.   [r85c9b79d] text \"Scrollable filler section\"\n45.   [re1d52aa2] text \"Bottom of page reached\"\n46. [r5f4a12bc] complementary \"Account summary\"\n47.   [rc55383eb] text \"Total visible posts: 3\"\n48. [r41941c7d] contentinfo (unnamed)\n49.   [rfb6e7fae] text \"Local test fixture \u2014 no external network calls.\""
+    },
+    "deleted": {
+      "url": "http://127.0.0.1:53514/test_page.html",
+      "title": "Terminator v2 \u2014 Known DOM Test Page",
+      "snapshot_hash": "4a5b890d804771d2",
+      "element_count": 49,
+      "elements": [
+        {
+          "index": 1,
+          "ref": "r2b1d55d6",
+          "role": "text",
+          "name": "5 posts",
+          "state": {},
+          "depth": 0
+        },
+        {
+          "index": 2,
+          "ref": "ra974940c",
+          "role": "banner",
+          "name": "",
+          "state": {},
+          "depth": 0
+        },
+        {
+          "index": 3,
+          "ref": "r772680f6",
+          "role": "heading",
+          "name": "Demo Profile",
+          "state": {
+            "level": 1
+          },
+          "depth": 1
+        },
+        {
+          "index": 4,
+          "ref": "r1837dd59",
+          "role": "text",
+          "name": "Ready",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 5,
+          "ref": "r62f68d13",
+          "role": "navigation",
+          "name": "Primary navigation",
+          "state": {},
+          "depth": 0
+        },
+        {
+          "index": 6,
+          "ref": "r2bb8670a",
+          "role": "link",
+          "name": "Posts",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 7,
+          "ref": "r0f4de737",
+          "role": "link",
+          "name": "Settings",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 8,
+          "ref": "r57755c12",
+          "role": "button",
+          "name": "More options",
+          "state": {
+            "expanded": false
+          },
+          "depth": 1
+        },
+        {
+          "index": 9,
+          "ref": "r7ff24c40",
+          "role": "main",
+          "name": "",
+          "state": {},
+          "depth": 0
+        },
+        {
+          "index": 10,
+          "ref": "rf3c28708",
+          "role": "heading",
+          "name": "Recent Posts",
+          "state": {
+            "level": 2
+          },
+          "depth": 1
+        },
+        {
+          "index": 11,
+          "ref": "r274734ba",
+          "role": "region",
+          "name": "Search and filter",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 12,
+          "ref": "r833422a5",
+          "role": "text",
+          "name": "Search posts",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 13,
+          "ref": "r3bc48858",
+          "role": "searchbox",
+          "name": "Search posts",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 14,
+          "ref": "r78c3fdd3",
+          "role": "text",
+          "name": "Compose note",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 15,
+          "ref": "rd9abb933",
+          "role": "textbox",
+          "name": "Compose note",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 16,
+          "ref": "r688a17c4",
+          "role": "checkbox",
+          "name": "Include replies",
+          "state": {
+            "checked": true
+          },
+          "depth": 2
+        },
+        {
+          "index": 17,
+          "ref": "r5d2e275d",
+          "role": "text",
+          "name": "Sort order",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 18,
+          "ref": "r498d7b0f",
+          "role": "combobox",
+          "name": "Sort order",
+          "state": {
+            "expanded": false,
+            "value": "Newest first"
+          },
+          "depth": 2
+        },
+        {
+          "index": 19,
+          "ref": "r78097587",
+          "role": "option",
+          "name": "Newest first",
+          "state": {
+            "selected": true
+          },
+          "depth": 3
+        },
+        {
+          "index": 20,
+          "ref": "r175ac3d1",
+          "role": "option",
+          "name": "Oldest first",
+          "state": {},
+          "depth": 3
+        },
+        {
+          "index": 21,
+          "ref": "r0aa123ae",
+          "role": "button",
+          "name": "Disabled Action",
+          "state": {
+            "disabled": true
+          },
+          "depth": 2
+        },
+        {
+          "index": 22,
+          "ref": "r0cec983d",
+          "role": "button",
+          "name": "",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 23,
+          "ref": "rfcf2349a",
+          "role": "article",
+          "name": "",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 24,
+          "ref": "r9af7c690",
+          "role": "heading",
+          "name": "Post Alpha",
+          "state": {
+            "level": 3
+          },
+          "depth": 2
+        },
+        {
+          "index": 25,
+          "ref": "r608f587f",
+          "role": "text",
+          "name": "June 15, 2019",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 26,
+          "ref": "r0258564a",
+          "role": "text",
+          "name": "First sample post mentioning phone 555-0100.",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 27,
+          "ref": "rdde6de1d",
+          "role": "link",
+          "name": "View post p1",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 28,
+          "ref": "r0d2fc02a",
+          "role": "button",
+          "name": "Select Post Alpha",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 29,
+          "ref": "r2e8457fe",
+          "role": "button",
+          "name": "Post Alpha options",
+          "state": {
+            "expanded": false
+          },
+          "depth": 2
+        },
+        {
+          "index": 30,
+          "ref": "r77f1b3f3",
+          "role": "article",
+          "name": "",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 31,
+          "ref": "r44f2bec0",
+          "role": "heading",
+          "name": "Post Beta",
+          "state": {
+            "level": 3
+          },
+          "depth": 2
+        },
+        {
+          "index": 32,
+          "ref": "rb82974a4",
+          "role": "text",
+          "name": "February 20, 2023",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 33,
+          "ref": "r8f2d17f9",
+          "role": "text",
+          "name": "Second sample post about weekend hiking.",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 34,
+          "ref": "rdf899bd1",
+          "role": "link",
+          "name": "View post p2",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 35,
+          "ref": "r70946dbe",
+          "role": "button",
+          "name": "Select Post Beta",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 36,
+          "ref": "r420a4d59",
+          "role": "button",
+          "name": "Post Beta options",
+          "state": {
+            "expanded": false
+          },
+          "depth": 2
+        },
+        {
+          "index": 37,
+          "ref": "r02442659",
+          "role": "article",
+          "name": "",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 38,
+          "ref": "rca3f9a53",
+          "role": "heading",
+          "name": "Post Gamma",
+          "state": {
+            "level": 3
+          },
+          "depth": 2
+        },
+        {
+          "index": 39,
+          "ref": "rc768bed1",
+          "role": "text",
+          "name": "November 1, 2019",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 40,
+          "ref": "ra235b008",
+          "role": "text",
+          "name": "Third sample post with an old reply.",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 41,
+          "ref": "ra36851c5",
+          "role": "link",
+          "name": "View post p3",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 42,
+          "ref": "rfdddcb31",
+          "role": "button",
+          "name": "Select Post Gamma",
+          "state": {},
+          "depth": 2
+        },
+        {
+          "index": 43,
+          "ref": "r620162de",
+          "role": "button",
+          "name": "Load delayed banner",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 44,
+          "ref": "r85c9b79d",
+          "role": "text",
+          "name": "Scrollable filler section",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 45,
+          "ref": "re1d52aa2",
+          "role": "text",
+          "name": "Bottom of page reached",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 46,
+          "ref": "r5f4a12bc",
+          "role": "complementary",
+          "name": "Account summary",
+          "state": {},
+          "depth": 0
+        },
+        {
+          "index": 47,
+          "ref": "rc55383eb",
+          "role": "text",
+          "name": "Total visible posts: 3",
+          "state": {},
+          "depth": 1
+        },
+        {
+          "index": 48,
+          "ref": "r41941c7d",
+          "role": "contentinfo",
+          "name": "",
+          "state": {},
+          "depth": 0
+        },
+        {
+          "index": 49,
+          "ref": "rfb6e7fae",
+          "role": "text",
+          "name": "Local test fixture \u2014 no external network calls.",
+          "state": {},
+          "depth": 1
+        }
+      ],
+      "formatted": "URL: http://127.0.0.1:53514/test_page.html\nTitle: Terminator v2 \u2014 Known DOM Test Page\nSnapshot: 4a5b890d804771d2 (49 elements)\n\n1. [r2b1d55d6] text \"5 posts\"\n2. [ra974940c] banner (unnamed)\n3.   [r772680f6] heading \"Demo Profile\" [level=1]\n4.   [r1837dd59] text \"Ready\"\n5. [r62f68d13] navigation \"Primary navigation\"\n6.   [r2bb8670a] link \"Posts\"\n7.   [r0f4de737] link \"Settings\"\n8.   [r57755c12] button \"More options\" [expanded=false]\n9. [r7ff24c40] main (unnamed)\n10.   [rf3c28708] heading \"Recent Posts\" [level=2]\n11.   [r274734ba] region \"Search and filter\"\n12.     [r833422a5] text \"Search posts\"\n13.     [r3bc48858] searchbox \"Search posts\"\n14.     [r78c3fdd3] text \"Compose note\"\n15.     [rd9abb933] textbox \"Compose note\"\n16.     [r688a17c4] checkbox \"Include replies\" [checked]\n17.     [r5d2e275d] text \"Sort order\"\n18.     [r498d7b0f] combobox \"Sort order\" [expanded=false, value='Newest first']\n19.       [r78097587] option \"Newest first\" [selected]\n20.       [r175ac3d1] option \"Oldest first\"\n21.     [r0aa123ae] button \"Disabled Action\" [disabled]\n22.     [r0cec983d] button (unnamed)\n23.   [rfcf2349a] article (unnamed)\n24.     [r9af7c690] heading \"Post Alpha\" [level=3]\n25.     [r608f587f] text \"June 15, 2019\"\n26.     [r0258564a] text \"First sample post mentioning phone 555-0100.\"\n27.     [rdde6de1d] link \"View post p1\"\n28.     [r0d2fc02a] button \"Select Post Alpha\"\n29.     [r2e8457fe] button \"Post Alpha options\" [expanded=false]\n30.   [r77f1b3f3] article (unnamed)\n31.     [r44f2bec0] heading \"Post Beta\" [level=3]\n32.     [rb82974a4] text \"February 20, 2023\"\n33.     [r8f2d17f9] text \"Second sample post about weekend hiking.\"\n34.     [rdf899bd1] link \"View post p2\"\n35.     [r70946dbe] button \"Select Post Beta\"\n36.     [r420a4d59] button \"Post Beta options\" [expanded=false]\n37.   [r02442659] article (unnamed)\n38.     [rca3f9a53] heading \"Post Gamma\" [level=3]\n39.     [rc768bed1] text \"November 1, 2019\"\n40.     [ra235b008] text \"Third sample post with an old reply.\"\n41.     [ra36851c5] link \"View post p3\"\n42.     [rfdddcb31] button \"Select Post Gamma\"\n43.   [r620162de] button \"Load delayed banner\"\n44.   [r85c9b79d] text \"Scrollable filler section\"\n45.   [re1d52aa2] text \"Bottom of page reached\"\n46. [r5f4a12bc] complementary \"Account summary\"\n47.   [rc55383eb] text \"Total visible posts: 3\"\n48. [r41941c7d] contentinfo (unnamed)\n49.   [rfb6e7fae] text \"Local test fixture \u2014 no external network calls.\""
+    }
+  }
+}

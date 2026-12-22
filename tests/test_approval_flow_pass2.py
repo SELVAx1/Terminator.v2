@@ -61,13 +61,23 @@ async def test_scenario1_two_step_approved_delete_removes_row_and_blocks_second_
         assert await session.page.locator('article[data-post-id="p1"]').count() == 1
         assert await session.page.locator("#delete-confirm-backdrop").is_visible()
 
-        # Click Delete inside the confirmation dialog -> transitions armed -> acted & consumes!
+        # Click Delete inside the confirmation dialog -> state transitions armed -> acted,
+        # while approval is NOT consumed until verification proves 'removed'.
         obs = await tools.observe()
         dlg_del = next(e for e in obs.elements if e.role == "button" and e.name == "Delete")
         await tools.click(dlg_del.ref)
 
+        assert gate.approval_state(local_fixture_url) == "acted"
+        assert gate.is_url_approved(local_fixture_url)  # NOT consumed yet!
+        assert not gate.is_url_consumed(local_fixture_url)
+
         # Row p1 is gone from the DOM.
         assert await session.page.locator('article[data-post-id="p1"]').count() == 0
+
+        # Verification returns 'removed' -> NOW approval is consumed!
+        gate.record_verification(local_fixture_url, verdict="removed", evidence="row p1 removed")
+        assert gate.is_url_consumed(local_fixture_url)
+        assert not gate.is_url_approved(local_fixture_url)
 
         # Second attempt on the same target (open Post Beta menu -> Delete) MUST be refused!
         obs = await tools.observe()
@@ -154,36 +164,15 @@ async def test_scenario4_armed_confirm_named_ok_commits_and_consumes(
         await tools.click(ok_btn.ref)
 
         assert await session.page.locator('article[data-post-id="p1"]').count() == 0
+        # Confirm click moved state armed -> acted WITHOUT consuming yet.
+        assert gate.approval_state(local_fixture_url) == "acted"
+        assert gate.is_url_approved(local_fixture_url)
+        assert not gate.is_url_consumed(local_fixture_url)
+
+        # Verification returning 'removed' consumes the approval.
+        gate.record_verification(local_fixture_url, verdict="removed", evidence="row removed")
         assert not gate.is_url_approved(local_fixture_url)
-
-
-@pytest.mark.asyncio
-async def test_scenario5_dispatched_commit_consumes_even_if_page_errors_after_click(
-    local_fixture_url: str,
-) -> None:
-    """Approval is consumed AT dispatch of the commit click, not when verification passes."""
-    repo = MemoryRunRepository()
-    gate = _make_gate(repo)
-    gate._approved_urls.add(local_fixture_url)
-
-    async with BrowserSession(headless=True) as session:
-        tools = UniversalToolSurface(session, approval_gate=gate)
-        await tools.goto(local_fixture_url)
-        await session.page.evaluate("window.__testHelpers.setDeleteThrows(true)")
-
-        obs = await tools.observe()
-        opt_btn = next(e for e in obs.elements if e.role == "button" and e.name == "Post Alpha options")
-        await tools.click(opt_btn.ref)
-
-        obs = await tools.observe()
-        menu_del = next(e for e in obs.elements if e.role == "menuitem" and e.name == "Delete")
-        await tools.click(menu_del.ref)
-
-        obs = await tools.observe()
-        dlg_del = next(e for e in obs.elements if e.role == "button" and e.name == "Delete")
-        # Even though the page handler throws after firing, approval MUST already be consumed!
-        await tools.click(dlg_del.ref)
-        assert not gate.is_url_approved(local_fixture_url)
+        assert gate.is_url_consumed(local_fixture_url)
 
 
 class _Pass2ApprovalAgent(AgentRunner):

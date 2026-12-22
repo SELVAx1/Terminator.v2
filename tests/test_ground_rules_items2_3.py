@@ -42,17 +42,22 @@ async def test_item2_consume_only_on_verified_success_and_return_to_armed_on_fai
         await tools.click(menu_del.ref)
         assert gate.approval_state(local_fixture_url) == "armed"
 
-        # Click confirm Delete inside dialog -> MUST NOT consume yet on dispatch!
+        # Click confirm Delete inside dialog -> state moves armed -> acted,
+        # approval is NOT consumed yet on dispatch!
         obs = await tools.observe()
         dlg_del = next(e for e in obs.elements if e.role == "button" and e.name == "Delete")
         await tools.click(dlg_del.ref)
-        assert gate.approval_state(local_fixture_url) == "armed", (
-            "Approval was burned at dispatch instead of waiting for verified success!"
+        assert gate.approval_state(local_fixture_url) == "acted"
+        assert gate.is_url_approved(local_fixture_url), (
+            "Approval was consumed at dispatch instead of waiting for verified success!"
         )
+        assert not gate.is_url_consumed(local_fixture_url)
 
-        # Simulated verification FAILURE -> stays/returns to armed (NOT unarmed, NOT acted) + records evidence!
+        # Simulated verification FAILURE -> returns acted -> armed (NOT unarmed, NOT consumed) + records evidence!
         gate.record_verification(local_fixture_url, verdict="still_visible", evidence="Row still visible on reload")
         assert gate.approval_state(local_fixture_url) == "armed"
+        assert gate.is_url_approved(local_fixture_url)
+        assert not gate.is_url_consumed(local_fixture_url)
         assert gate.last_verification_evidence(local_fixture_url) == "Row still visible on reload"
 
         # Attempting to arm an OUT-OF-SCOPE URL MUST raise ApprovalGateError.

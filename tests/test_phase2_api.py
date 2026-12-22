@@ -150,7 +150,7 @@ async def test_phase2_api_fake_agent_run_steps_and_sse(local_fixture_url: str) -
         assert h_json["storage_backend"] == "memory"
         assert h_json["frameworks"]["fake"]["implemented"] is True
         assert h_json["frameworks"]["adk"]["implemented"] is True
-        assert h_json["frameworks"]["agent_framework"]["implemented"] is False
+        assert h_json["frameworks"]["agent_framework"]["implemented"] is True
 
         # Accounts always return the 4 canonical platforms and never expose encrypted blobs.
         acc = (await client.get("/api/accounts")).json()["accounts"]
@@ -158,9 +158,9 @@ async def test_phase2_api_fake_agent_run_steps_and_sse(local_fixture_url: str) -
         for row in acc:
             assert "encrypted_session_state" not in row
 
-        # Requesting an unimplemented framework fails loudly with 501.
-        bad = await client.post("/api/runs", json={"objective": "test", "framework": "agent_framework"})
-        assert bad.status_code == 501
+        # Requesting an unknown framework fails loudly with 422 validation error.
+        bad = await client.post("/api/runs", json={"objective": "test", "framework": "nonexistent_arm"})
+        assert bad.status_code == 422
 
         # Start fake agent run.
         created = await client.post(

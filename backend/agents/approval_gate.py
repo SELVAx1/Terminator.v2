@@ -40,6 +40,7 @@ class LiveApprovalGate(ApprovalGate):
         self._ttl_seconds = ttl_seconds
         self._waiters: dict[str, asyncio.Future[ApprovalDecision]] = {}
         self._approved_urls: set[str] = set()
+        self._consumed_urls: set[str] = set()
         self._url_states: dict[str, ApprovalTargetState] = {}
         self._verification_evidence: dict[str, str] = {}
 
@@ -48,10 +49,15 @@ class LiveApprovalGate(ApprovalGate):
         return frozenset(self._approved_urls)
 
     def is_url_approved(self, url: str) -> bool:
-        return url in self._approved_urls and self._url_states.get(url, "unarmed") != "acted"
+        """True while the approval for `url` has NOT yet been consumed by verified removal."""
+        return url in self._approved_urls and url not in self._consumed_urls
+
+    def is_url_consumed(self, url: str) -> bool:
+        """True ONLY after record_verification(..., verdict='removed') spent the approval."""
+        return url in self._consumed_urls
 
     def approval_state(self, url: str) -> ApprovalTargetState | None:
-        if self._url_states.get(url) == "acted" and url not in self._approved_urls:
+        if url in self._consumed_urls:
             return "acted"
         if url in self._approved_urls:
             return self._url_states.get(url, "unarmed")
@@ -62,35 +68,39 @@ class LiveApprovalGate(ApprovalGate):
 
     def arm_approved_url(self, url: str) -> None:
         state = self.approval_state(url)
-        if state is None or state == "acted":
+        if state is None or url in self._consumed_urls or state == "acted":
             raise ApprovalGateError(
                 f"Target outside active approval scope cannot be armed (state={state}): {url}"
             )
         self._url_states[url] = "armed"
 
     def mark_url_acted(self, url: str) -> None:
+        """State transition ONLY (armed -> acted) at the confirm click. Does NOT consume."""
         state = self.approval_state(url)
-        if state is None or state == "acted":
-            raise ApprovalGateError(f"URL has no active approval to commit (state={state}): {url}")
+        if state is None or url in self._consumed_urls:
+            raise ApprovalGateError(f"URL has no active approval to act on (state={state}): {url}")
         self._url_states[url] = "acted"
-        self._approved_urls.discard(url)
 
     def consume_approved_url(self, url: str) -> None:
-        self.mark_url_acted(url)
+        """Consume (spend) the approval ONLY when verification proves verdict == 'removed'."""
+        if url not in self._approved_urls and url not in self._consumed_urls:
+            raise ApprovalGateError(f"URL is not in the approved set: {url}")
+        self._url_states[url] = "acted"
+        self._consumed_urls.add(url)
+        self._approved_urls.discard(url)
 
     def record_verification(self, url: str, *, verdict: str, evidence: str) -> None:
-        """Item 2 retry bound:
-        - Consumes approval ONLY when verification proves verdict == 'removed'.
-        - On any failure ('still_visible', 'unknown', 'failed'), keeps/returns target to 'armed'
-          (NEVER 'unarmed', NEVER 'acted') and records the observed evidence.
-        - Destructive retry is permitted ONLY for the same approved target, ONLY while
-          state == 'armed', and ONLY within the run's step budget.
+        """Item 1/2 separation:
+        - Confirm click moved state armed -> acted (WITHOUT consuming).
+        - Verification 'removed' CONSUMES the approval (is_url_approved -> False, is_url_consumed -> True).
+        - Any verification failure ('still_visible', 'unknown', 'failed') returns state acted -> armed
+          (NOT unarmed, NOT consumed) and records observed evidence.
         """
         self._verification_evidence[url] = evidence
         if verdict == "removed":
-            self.mark_url_acted(url)
+            self.consume_approved_url(url)
         else:
-            if url in self._approved_urls:
+            if url in self._approved_urls and url not in self._consumed_urls:
                 self._url_states[url] = "armed"
 
     async def request_removal(self, targets: list[RemovalTarget]) -> RemovalGateResult:

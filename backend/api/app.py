@@ -25,8 +25,10 @@ from backend.accounts.service import (
 )
 from backend.accounts.validation import CookieValidationError
 from backend.agents.adk_agent import AdkAgentRunner
+from backend.agents.agent_framework_agent import AgentFrameworkRunner
 from backend.agents.approval_gate import LiveApprovalGate
 from backend.agents.base import AgentRunner
+from backend.agents.baseline_agent import DeterministicBaselineAgent
 from backend.agents.events import RunEventBus
 from backend.agents.fake_agent import FakeGotoObserveAgent
 from backend.agents.instrumented_tools import InstrumentedToolSurface, StepBudgetExceededError
@@ -134,8 +136,12 @@ def create_app(
             "storage_backend": store.backend_name,
             "frameworks": {
                 "fake": {"available": True, "implemented": True},
+                "baseline": {"available": True, "implemented": True},
                 "adk": {"available": _module_installed("google.adk"), "implemented": True},
-                "agent_framework": {"available": _module_installed("agent_framework"), "implemented": False},
+                "agent_framework": {
+                    "available": _module_installed("agent_framework") and _module_installed("agent_framework_gemini"),
+                    "implemented": True,
+                },
             },
             "gemini_key_configured": bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")),
             "encryption_key_configured": bool(os.environ.get("TERMINATOR_ENCRYPTION_KEY")),
@@ -411,6 +417,8 @@ def create_app(
             agent = injected_agents[payload.framework]
         elif payload.framework == "fake":
             agent = FakeGotoObserveAgent(default_url=demo_url)
+        elif payload.framework == "baseline":
+            agent = DeterministicBaselineAgent(default_url=demo_url)
         elif payload.framework == "adk":
             if not _module_installed("google.adk"):
                 raise HTTPException(
@@ -423,14 +431,20 @@ def create_app(
                     detail="GEMINI_API_KEY (or GOOGLE_API_KEY) is not set in the server environment.",
                 )
             agent = AdkAgentRunner()
+        elif payload.framework == "agent_framework":
+            if not (_module_installed("agent_framework") and _module_installed("agent_framework_gemini")):
+                raise HTTPException(
+                    status_code=501,
+                    detail="agent-framework-core and agent-framework-gemini are required.",
+                )
+            if not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
+                raise HTTPException(
+                    status_code=400,
+                    detail="GEMINI_API_KEY (or GOOGLE_API_KEY) is not set in the server environment.",
+                )
+            agent = AgentFrameworkRunner()
         else:
-            raise HTTPException(
-                status_code=501,
-                detail=(
-                    f"Framework '{payload.framework}' is not wired yet. "
-                    "Agent Framework arm starts in Phase 4 after Phase 3 completes one real removal with an approval card."
-                ),
-            )
+            raise HTTPException(status_code=400, detail=f"Unsupported framework: {payload.framework}")
 
         # Addendum run binding: bind an account whenever a platform is specified or detected.
         target_platform = (

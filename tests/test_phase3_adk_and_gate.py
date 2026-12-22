@@ -114,9 +114,9 @@ async def test_live_approval_gate_suspends_approves_and_prevents_reuse(local_fix
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-        # Phase 4 arm must remain loudly blocked until Step 3 completes on a real throwaway account.
-        af_res = await client.post("/api/runs", json={"objective": "test", "framework": "agent_framework"})
-        assert af_res.status_code == 501
+        # Unknown framework is rejected loudly (422).
+        bad_res = await client.post("/api/runs", json={"objective": "test", "framework": "unknown_arm"})
+        assert bad_res.status_code == 422
 
         created = await client.post(
             "/api/runs",

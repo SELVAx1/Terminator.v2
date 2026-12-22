@@ -144,6 +144,8 @@ class AdkAgentRunner(AgentRunner):
         content = types.Content(role="user", parts=[types.Part.from_text(text=objective)])
         tokens_in = 0
         tokens_out = 0
+        model_calls = 0
+        sdk_response_id: str | None = None
         final_text = ""
 
         async for event in runner.run_async(
@@ -151,8 +153,12 @@ class AdkAgentRunner(AgentRunner):
             session_id=session.id,
             new_message=content,
         ):
+            ev_id = getattr(event, "id", None) or getattr(event, "invocation_id", None)
+            if ev_id:
+                sdk_response_id = str(ev_id)
             usage = getattr(event, "usage_metadata", None)
             if usage is not None:
+                model_calls += 1
                 tokens_in += int(getattr(usage, "prompt_token_count", 0) or 0)
                 tokens_out += int(getattr(usage, "candidates_token_count", 0) or 0)
 
@@ -173,4 +179,7 @@ class AdkAgentRunner(AgentRunner):
             summary=final_text or "ADK run completed.",
             tokens_in=tokens_in,
             tokens_out=tokens_out,
+            model_calls=model_calls,
+            sdk_response_id=sdk_response_id,
+            sdk_session_id=str(session.id),
         )
