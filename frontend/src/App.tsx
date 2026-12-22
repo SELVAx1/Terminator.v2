@@ -744,7 +744,27 @@ export function App() {
                       type="button"
                       className="btn-approve"
                       disabled={decided || decidingId === approval.id}
-                      onClick={() => void handleApprovalDecision(approval.id, 'approved')}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }
+                      }}
+                      onKeyUp={(e) => {
+                        if (e.key === ' ' || e.key === 'Spacebar') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }
+                      }}
+                      onClick={(e) => {
+                        // Pass 2 #3: Approve requires a real pointer click (detail >= 1);
+                        // keyboard activations always emit detail === 0.
+                        if (e.detail === 0) {
+                          e.preventDefault();
+                          return;
+                        }
+                        void handleApprovalDecision(approval.id, 'approved');
+                      }}
                     >
                       Approve
                     </button>

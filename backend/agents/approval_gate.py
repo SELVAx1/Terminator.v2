@@ -17,7 +17,7 @@ from backend.db.models import (
     utc_now,
 )
 from backend.db.repository import RunRepository
-from backend.tools.gate import ApprovalGate, ApprovalGateError
+from backend.tools.gate import ApprovalGate, ApprovalGateError, ApprovalTargetState
 from backend.tools.models import RemovalGateResult, RemovalTarget
 
 
@@ -40,18 +40,37 @@ class LiveApprovalGate(ApprovalGate):
         self._ttl_seconds = ttl_seconds
         self._waiters: dict[str, asyncio.Future[ApprovalDecision]] = {}
         self._approved_urls: set[str] = set()
+        self._url_states: dict[str, ApprovalTargetState] = {}
 
     @property
     def approved_urls(self) -> frozenset[str]:
         return frozenset(self._approved_urls)
 
     def is_url_approved(self, url: str) -> bool:
-        return url in self._approved_urls
+        return url in self._approved_urls and self._url_states.get(url, "unarmed") != "acted"
+
+    def approval_state(self, url: str) -> ApprovalTargetState | None:
+        if self._url_states.get(url) == "acted" and url not in self._approved_urls:
+            return "acted"
+        if url in self._approved_urls:
+            return self._url_states.get(url, "unarmed")
+        return None
+
+    def arm_approved_url(self, url: str) -> None:
+        state = self.approval_state(url)
+        if state is None or state == "acted":
+            raise ApprovalGateError(f"URL is not approved for arming (state={state}): {url}")
+        self._url_states[url] = "armed"
+
+    def mark_url_acted(self, url: str) -> None:
+        state = self.approval_state(url)
+        if state is None or state == "acted":
+            raise ApprovalGateError(f"URL has no active approval to commit (state={state}): {url}")
+        self._url_states[url] = "acted"
+        self._approved_urls.discard(url)
 
     def consume_approved_url(self, url: str) -> None:
-        if url not in self._approved_urls:
-            raise ApprovalGateError(f"URL is not in the approved set: {url}")
-        self._approved_urls.remove(url)
+        self.mark_url_acted(url)
 
     async def request_removal(self, targets: list[RemovalTarget]) -> RemovalGateResult:
         if not targets:
@@ -144,6 +163,7 @@ class LiveApprovalGate(ApprovalGate):
         if decision == "approved":
             for t in targets:
                 self._approved_urls.add(t.url)
+                self._url_states[t.url] = "unarmed"
             approved_list = ", ".join(t.url for t in targets)
             return RemovalGateResult(
                 status="approved",

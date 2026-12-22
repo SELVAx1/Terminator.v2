@@ -9,8 +9,11 @@ return fake approval data.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Literal
 
 from backend.tools.models import RemovalGateResult, RemovalTarget
+
+ApprovalTargetState = Literal["unarmed", "armed", "acted"]
 
 
 class ApprovalGateError(RuntimeError):
@@ -27,6 +30,19 @@ class ApprovalGate(ABC):
     def is_url_approved(self, url: str) -> bool:
         """Return True iff `url` currently holds an unconsumed user approval."""
         return False
+
+    def approval_state(self, url: str) -> ApprovalTargetState | None:
+        """Return per-target state ('unarmed' | 'armed' | 'acted') or None if unapproved."""
+        return "unarmed" if self.is_url_approved(url) else None
+
+    def arm_approved_url(self, url: str) -> None:
+        """Transition `url` from unarmed -> armed without consuming the approval."""
+        if not self.is_url_approved(url):
+            raise ApprovalGateError(f"URL is not approved for arming: {url}")
+
+    def mark_url_acted(self, url: str) -> None:
+        """Transition `url` to acted and consume its approval at commit dispatch."""
+        self.consume_approved_url(url)
 
     def consume_approved_url(self, url: str) -> None:
         """Consume the approval covering `url` after a successful destructive click."""

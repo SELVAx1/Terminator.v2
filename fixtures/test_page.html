@@ -91,6 +91,10 @@
         <p>First sample post mentioning phone 555-0100.</p>
         <a href="https://example.invalid/posts/p1">View post p1</a>
         <button type="button" class="select-post" data-target="p1">Select Post Alpha</button>
+        <button type="button" class="post-options-btn" data-post="p1" aria-expanded="false">Post Alpha options</button>
+        <div role="menu" class="post-options-menu" data-post="p1" hidden>
+          <button type="button" role="menuitem" class="menu-delete-btn" data-post="p1">Delete</button>
+        </div>
       </article>
 
       <article data-post-id="p2">
@@ -99,6 +103,10 @@
         <p>Second sample post about weekend hiking.</p>
         <a href="https://example.invalid/posts/p2">View post p2</a>
         <button type="button" class="select-post" data-target="p2">Select Post Beta</button>
+        <button type="button" class="post-options-btn" data-post="p2" aria-expanded="false">Post Beta options</button>
+        <div role="menu" class="post-options-menu" data-post="p2" hidden>
+          <button type="button" role="menuitem" class="menu-delete-btn" data-post="p2">Delete</button>
+        </div>
       </article>
 
       <article data-post-id="p3">
@@ -134,6 +142,22 @@
       <p id="dialog-body">Are you sure?</p>
       <button type="button" id="dialog-cancel">Cancel</button>
       <button type="button" id="dialog-confirm">Confirm</button>
+    </div>
+  </div>
+
+  <div id="delete-confirm-backdrop" hidden>
+    <div role="dialog" aria-modal="true" aria-labelledby="delete-dialog-title">
+      <h2 id="delete-dialog-title">Confirm deletion</h2>
+      <p id="delete-dialog-body">Permanently delete this post?</p>
+      <button type="button" id="delete-dialog-cancel">Cancel</button>
+      <button type="button" id="delete-dialog-confirm">Delete</button>
+    </div>
+  </div>
+
+  <div id="cookie-banner-backdrop" hidden>
+    <div role="dialog" aria-modal="false" aria-label="Cookie preferences">
+      <p>We use essential cookies to keep this demo working.</p>
+      <button type="button" id="cookie-accept-btn">Accept notice</button>
     </div>
   </div>
 
@@ -189,6 +213,62 @@
       modalBackdrop.hidden = true;
       statusLine.textContent = 'Dialog cancelled';
       log.push({ type: 'dialog-cancel' });
+    });
+
+    const deleteConfirmBackdrop = document.getElementById('delete-confirm-backdrop');
+    const deleteConfirmBtn = document.getElementById('delete-dialog-confirm');
+    const cookieBannerBackdrop = document.getElementById('cookie-banner-backdrop');
+    let pendingDeletePostId = null;
+    let deleteHandlerShouldThrow = false;
+
+    document.addEventListener('click', (e) => {
+      const optBtn = e.target.closest('.post-options-btn');
+      if (optBtn) {
+        const postId = optBtn.dataset.post;
+        const menu = document.querySelector(`.post-options-menu[data-post="${postId}"]`);
+        if (menu) {
+          const isOpening = menu.hidden;
+          menu.hidden = !isOpening;
+          optBtn.setAttribute('aria-expanded', String(isOpening));
+          log.push({ type: 'open-options', postId });
+        }
+        return;
+      }
+      const delMenuBtn = e.target.closest('.menu-delete-btn');
+      if (delMenuBtn) {
+        pendingDeletePostId = delMenuBtn.dataset.post;
+        const menu = document.querySelector(`.post-options-menu[data-post="${pendingDeletePostId}"]`);
+        if (menu) menu.hidden = true;
+        deleteConfirmBackdrop.hidden = false;
+        log.push({ type: 'menu-delete', postId: pendingDeletePostId });
+        return;
+      }
+    });
+
+    document.getElementById('delete-dialog-cancel').addEventListener('click', () => {
+      deleteConfirmBackdrop.hidden = true;
+      pendingDeletePostId = null;
+      log.push({ type: 'delete-dialog-cancel' });
+    });
+
+    deleteConfirmBtn.addEventListener('click', () => {
+      log.push({ type: 'delete-dialog-confirm', postId: pendingDeletePostId });
+      if (pendingDeletePostId) {
+        const row = document.querySelector(`article[data-post-id="${pendingDeletePostId}"]`);
+        if (row) row.remove();
+        statusLine.textContent = 'Deleted ' + pendingDeletePostId;
+      }
+      deleteConfirmBackdrop.hidden = true;
+      pendingDeletePostId = null;
+      if (deleteHandlerShouldThrow) {
+        throw new Error('Post-dispatch simulated server error');
+      }
+    });
+
+    document.getElementById('cookie-accept-btn').addEventListener('click', () => {
+      cookieBannerBackdrop.hidden = true;
+      statusLine.textContent = 'Cookie notice accepted';
+      log.push({ type: 'cookie-accept' });
     });
 
     document.getElementById('dialog-confirm').addEventListener('click', () => {
@@ -254,6 +334,15 @@
         tracker.style.display = 'none';
         tracker.dataset.tracking = 'pixel';
         document.body.appendChild(tracker);
+      },
+      showCookieBanner() {
+        cookieBannerBackdrop.hidden = false;
+      },
+      setDeleteConfirmLabel(label) {
+        deleteConfirmBtn.textContent = label;
+      },
+      setDeleteThrows(flag) {
+        deleteHandlerShouldThrow = Boolean(flag);
       }
     };
   </script>

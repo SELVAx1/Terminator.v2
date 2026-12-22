@@ -24,6 +24,7 @@ import time
 from typing import Any, Literal
 
 _DESTRUCTIVE_NAME_RE = re.compile(r"\b(delete|remove|discard|confirm delete)\b", re.IGNORECASE)
+_CANCEL_NAME_RE = re.compile(r"\b(cancel|close|dismiss|keep|no|back)\b", re.IGNORECASE)
 
 from backend.tools.browser import BrowserSession
 from backend.tools.gate import ApprovalGate, UnconfiguredApprovalGate
@@ -285,21 +286,39 @@ class UniversalToolSurface:
                 f"Cannot click ref '{ref}': element has no resolvable DOM node."
             )
 
-        # Item 2: Enforce approval gate strictly BEFORE dispatching any destructive or dialog click.
+        # Pass 2 #1 & #2: Gating is by NAME ONLY — ordinary dialogs (cookie banners, overlays)
+        # are never blocked by themselves. Per-target state machine: unarmed -> armed -> acted.
+        # - Name-matched click NOT in a dialog: unarmed -> armed (does NOT consume approval).
+        # - Click inside a dialog while armed (or name-matched inside dialog): armed -> acted
+        #   and CONSUMES AT DISPATCH (never on post-hoc verification).
         name_matches_destructive = bool(_DESTRUCTIVE_NAME_RE.search(entry.name or ""))
-        requires_approval = name_matches_destructive or entry.in_dialog
         current_url = current.result.url
-        if requires_approval and not self._approval_gate.is_url_approved(current_url):
+        target_state = self._approval_gate.approval_state(current_url)
+
+        if name_matches_destructive and target_state in (None, "acted"):
             reason = (
-                f"target name {entry.name!r} matches destructive vocabulary"
-                if name_matches_destructive
-                else "target is inside a dialog/alertdialog"
+                "approval for this URL was already acted/consumed"
+                if target_state == "acted"
+                else "URL is not in the approved set"
             )
             raise ToolError(
                 f"Approval gate blocked click on ref '{ref}' ({entry.role} {entry.name!r}) "
-                f"at {current_url}: {reason}, and this URL is not in the approved set. "
+                f"at {current_url}: target name {entry.name!r} matches destructive vocabulary and {reason}. "
                 "Call request_removal(targets) first."
             )
+
+        is_dialog_commit = (
+            entry.in_dialog
+            and not _CANCEL_NAME_RE.search(entry.name or "")
+            and (target_state == "armed" or name_matches_destructive)
+        )
+        is_menu_arm = name_matches_destructive and not entry.in_dialog
+
+        # State transitions happen immediately at dispatch (after all pre-dispatch ToolErrors).
+        if is_dialog_commit:
+            self._approval_gate.mark_url_acted(current_url)
+        elif is_menu_arm and target_state == "unarmed":
+            self._approval_gate.arm_approved_url(current_url)
 
         await self._session.call_on_backend_node(
             entry.backend_dom_node_id,
@@ -314,9 +333,6 @@ class UniversalToolSurface:
                 }
             }""",
         )
-        # Consume the approved URL so a second destructive click requires a fresh approval.
-        if requires_approval:
-            self._approval_gate.consume_approved_url(current_url)
         self._last_snapshot = None
         return ActionResult(
             ok=True,
