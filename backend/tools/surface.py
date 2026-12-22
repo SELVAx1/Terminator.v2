@@ -378,10 +378,15 @@ class UniversalToolSurface:
         )
         is_menu_arm = name_matches_destructive and not entry.in_dialog
 
-        if is_dialog_commit and target_state in ("unarmed", "armed"):
-            self._approval_gate.mark_url_acted(target_key)
-        elif is_menu_arm and target_state == "unarmed":
-            self._approval_gate.arm_approved_url(target_key)
+        is_safe_nav = (
+            entry.role.lower() == "link"
+            and not _DESTRUCTIVE_NAME_RE.search(entry.name or "")
+        )
+        if not is_safe_nav:
+            if is_dialog_commit and target_state in ("unarmed", "armed"):
+                self._approval_gate.mark_url_acted(target_key)
+            elif is_menu_arm and target_state == "unarmed":
+                self._approval_gate.arm_approved_url(target_key)
 
         await self._session.call_on_backend_node(
             entry.backend_dom_node_id,

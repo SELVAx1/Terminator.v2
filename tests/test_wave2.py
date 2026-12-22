@@ -208,6 +208,10 @@ async def test_2_5_baseline_stale_ref_after_menu_returns_to_approval_instead_of_
         return None
 
     with pytest.raises(Exception):
-        await agent.run(objective="clean", tools=tools, emit_message=noop)  # type: ignore[arg-type]
+        await agent.run(
+            objective="Delete the post mentioning phone 555-0100",
+            tools=tools,  # type: ignore[arg-type]
+            emit_message=noop,
+        )
     # Must NOT have silently clicked Post Alpha options a second time under the first approval!
     assert tools.calls.count("click:r4") == 1, f"Baseline silently retried options button: {tools.calls}"

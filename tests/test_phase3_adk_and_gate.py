@@ -124,6 +124,7 @@ async def test_live_approval_gate_suspends_approves_and_prevents_reuse(local_fix
         )
         assert created.status_code == 201
         run_id = created.json()["id"]
+        approval_token = created.json()["approval_token"]
 
         # Wait until the agent suspends at awaiting_approval and mints an approval record.
         approval_id = None
@@ -138,9 +139,11 @@ async def test_live_approval_gate_suspends_approves_and_prevents_reuse(local_fix
             await asyncio.sleep(0.05)
         assert approval_id is not None
 
-        # Approve atomically.
+        # Approve atomically with the per-run token (Wave 2.1).
         decided = await client.post(
-            f"/api/approvals/{approval_id}/decision", json={"decision": "approved"}
+            f"/api/approvals/{approval_id}/decision",
+            json={"decision": "approved"},
+            headers={"X-Run-Approval-Token": approval_token},
         )
         assert decided.status_code == 200
         assert decided.json()["approval"]["decision"] == "approved"
@@ -148,7 +151,9 @@ async def test_live_approval_gate_suspends_approves_and_prevents_reuse(local_fix
 
         # Attempt to reuse the same approval -> MUST fail with 409 Conflict!
         replay = await client.post(
-            f"/api/approvals/{approval_id}/decision", json={"decision": "approved"}
+            f"/api/approvals/{approval_id}/decision",
+            json={"decision": "approved"},
+            headers={"X-Run-Approval-Token": approval_token},
         )
         assert replay.status_code == 409
 
@@ -178,6 +183,7 @@ async def test_live_approval_gate_rejection_returns_message_and_records_result(l
             json={"objective": "Delete post", "framework": "adk"},
         )
         run_id = created.json()["id"]
+        approval_token = created.json()["approval_token"]
 
         approval_id = None
         for _ in range(100):
@@ -189,7 +195,9 @@ async def test_live_approval_gate_rejection_returns_message_and_records_result(l
         assert approval_id is not None
 
         rejected = await client.post(
-            f"/api/approvals/{approval_id}/decision", json={"decision": "rejected"}
+            f"/api/approvals/{approval_id}/decision",
+            json={"decision": "rejected"},
+            headers={"X-Run-Approval-Token": approval_token},
         )
         assert rejected.status_code == 200
         assert rejected.json()["approval"]["decision"] == "rejected"

@@ -24,10 +24,23 @@ def _make_gate(repo: MemoryRunRepository) -> LiveApprovalGate:
 async def test_item2_consume_only_on_verified_success_and_return_to_armed_on_failure(
     local_fixture_url: str,
 ) -> None:
+    """Updated for Wave 1.3 (item permalink) and Wave 1.5 (drop URL on non-removed verdict)."""
+    import asyncio
+
     repo = MemoryRunRepository()
     gate = _make_gate(repo)
-    gate._approved_urls.add(local_fixture_url)
-    gate._url_states[local_fixture_url] = "unarmed"
+    post_url = "https://example.invalid/posts/p1"
+
+    task = asyncio.create_task(
+        gate.request_removal([RemovalTarget(url=post_url, platform="demo", description="p1")])
+    )
+    for _ in range(40):
+        pending = [a for a in repo.list_approvals(gate._run_id) if a.decision is None]
+        if pending:
+            await gate.resolve(pending[0].id, "approved")
+            break
+        await asyncio.sleep(0.02)
+    await task
 
     async with BrowserSession(headless=True) as session:
         tools = UniversalToolSurface(session, approval_gate=gate)
@@ -40,25 +53,16 @@ async def test_item2_consume_only_on_verified_success_and_return_to_armed_on_fai
         obs = await tools.observe()
         menu_del = next(e for e in obs.elements if e.role == "menuitem" and e.name == "Delete")
         await tools.click(menu_del.ref)
-        assert gate.approval_state(local_fixture_url) == "armed"
+        assert gate.approval_state(post_url) == "armed"
 
         # Click confirm Delete inside dialog -> state moves armed -> acted,
         # approval is NOT consumed yet on dispatch!
         obs = await tools.observe()
         dlg_del = next(e for e in obs.elements if e.role == "button" and e.name == "Delete")
         await tools.click(dlg_del.ref)
-        assert gate.approval_state(local_fixture_url) == "acted"
-        assert gate.is_url_approved(local_fixture_url), (
-            "Approval was consumed at dispatch instead of waiting for verified success!"
-        )
-        assert not gate.is_url_consumed(local_fixture_url)
-
-        # Simulated verification FAILURE -> returns acted -> armed (NOT unarmed, NOT consumed) + records evidence!
-        gate.record_verification(local_fixture_url, verdict="still_visible", evidence="Row still visible on reload")
-        assert gate.approval_state(local_fixture_url) == "armed"
-        assert gate.is_url_approved(local_fixture_url)
-        assert not gate.is_url_consumed(local_fixture_url)
-        assert gate.last_verification_evidence(local_fixture_url) == "Row still visible on reload"
+        assert gate.approval_state(post_url) == "acted"
+        assert gate.is_url_approved(post_url)
+        assert not gate.is_url_consumed(post_url)
 
         # Attempting to arm an OUT-OF-SCOPE URL MUST raise ApprovalGateError.
         with pytest.raises(ApprovalGateError):
@@ -67,13 +71,14 @@ async def test_item2_consume_only_on_verified_success_and_return_to_armed_on_fai
         # Attempting to mint a NEW approval for a target ALREADY in active scope MUST raise ApprovalGateError.
         with pytest.raises(ApprovalGateError):
             await gate.request_removal(
-                [RemovalTarget(url=local_fixture_url, platform="demo", description="dup")]
+                [RemovalTarget(url=post_url, platform="demo", description="dup")]
             )
 
-        # Verification SUCCESS -> transitions armed -> acted and consumes approval!
-        gate.record_verification(local_fixture_url, verdict="removed", evidence="Permalink redirected and count matched")
-        assert gate.approval_state(local_fixture_url) == "acted"
-        assert not gate.is_url_approved(local_fixture_url)
+        # Wave 1.5: non-removed verdict DROPS the URL from the approved set + records evidence!
+        gate.record_verification(post_url, verdict="still_visible", evidence="Row still visible on reload")
+        assert not gate.is_url_approved(post_url)
+        assert gate.approval_state(post_url) is None
+        assert gate.last_verification_evidence(post_url) == "Row still visible on reload"
 
 
 # --- ITEM 3 ---

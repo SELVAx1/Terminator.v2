@@ -40,10 +40,19 @@ async def test_0_1_spa_catchall_blocks_path_traversal() -> None:
             resp = await client.send(req)
             assert resp.status_code == 200, f"Unexpected status {resp.status_code} for {path}"
             body = resp.text
-            assert "GEMINI_API_KEY" not in body, f".env leaked via {path}!"
-            assert "SUPABASE_SERVICE_ROLE_KEY" not in body, f".env leaked via {path}!"
-            assert "TERMINATOR_ENCRYPTION_KEY" not in body, f".env leaked via {path}!"
-            assert body == index_text, f"Expected index.html fallback for {path}"
+            # Compute booleans first so pytest can NEVER dump response body/secrets in failure diffs.
+            leaked_secret = any(
+                marker in body
+                for marker in (
+                    "GEMINI_API_KEY",
+                    "SUPABASE_SERVICE_ROLE_KEY",
+                    "SUPABASE_DB_URL",
+                    "TERMINATOR_ENCRYPTION_KEY",
+                )
+            )
+            assert not leaked_secret, f"Secret env marker leaked via {path} (response length={len(body)} bytes)"
+            matches_index = body == index_text
+            assert matches_index, f"Expected index.html fallback for {path} (got {len(body)} bytes)"
 
 
 # --- 0.2a ---

@@ -14,6 +14,15 @@ CANCEL_NAME_RE = re.compile(r"\b(cancel|close|dismiss|keep|no|back)\b", re.IGNOR
 ACTIVATION_KEYS = frozenset({"enter", "return", "space", " "})
 
 
+def is_safe_link_navigation(*, action: str, role: str, name: str) -> bool:
+    """Item 2: non-destructive role='link' click is navigation, not activation."""
+    return (
+        action == "click"
+        and role.lower() == "link"
+        and not DESTRUCTIVE_NAME_RE.search(name or "")
+    )
+
+
 def check_gate_default_deny(
     gate: ApprovalGate,
     *,
@@ -25,7 +34,13 @@ def check_gate_default_deny(
     owner_url: str,
     page_url: str,
 ) -> str:
-    """Default-deny approval check keyed to the owning item permalink URL."""
+    """Default-deny approval check keyed to owning item permalink URL.
+
+    Allows clicking a non-destructive role='link' as read-only navigation.
+    """
+    if is_safe_link_navigation(action=action, role=role, name=name):
+        return page_url
+
     target_key = owner_url
     target_state = gate.approval_state(target_key)
 

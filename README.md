@@ -43,7 +43,7 @@ The backend, migration runner, and scripts load `.env` automatically (`python-do
 | `SUPABASE_URL` | Supabase project URL for persistence (optional for local demo; without it the UI visibly displays `STORE: MEMORY`). |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase legacy `service_role` JWT key (`eyJ...`). Note: `supabase-py 2.11.0` rejects the newer `sb_secret_...` key format; use the legacy JWT or upgrade `supabase`. |
 | `SUPABASE_DB_URL` | Direct Postgres URI used **only** by `python -m backend.db.migrations`. On IPv4-only networks, copy the **Session pooler** URI (port `5432`, not `6543`) from Supabase Dashboard → Connect. |
-| `TERMINATOR_ENCRYPTION_KEY` | Fernet key encrypting `accounts.encrypted_session_state`. No key means the app refuses to store session state (never writes plaintext). |
+| `TERMINATOR_ENCRYPTION_KEY` | Fernet key encrypting `accounts.encrypted_session_state`. No key means the app refuses to store session state (never writes plaintext). **Rotating this key invalidates all stored encrypted sessions**, causing them to report `needs reconnect` until you reconnect each account. |
 
 Generate a Fernet key:
 
@@ -175,4 +175,5 @@ Live latency includes network jitter, CDN load, and third-party platform throttl
 - **Free-tier Gemini quota:** `gemini-3.5-flash-lite` enforces `15 RPM` (`GenerateRequestsPerMinutePerProjectPerModel-FreeTier`) and experiences occasional `503 UNAVAILABLE` high-demand spikes. Back-to-back multi-step agent runs trigger `429 RESOURCE_EXHAUSTED`, recorded transparently as failures.
 - **`n=1` on live:** live runs are a single pass per arm and are reported as such.
 - **Replay fidelity:** recorded snapshots capture exact accessibility trees and deterministic fault injection (`stale_ref_after_observe`, `target_already_gone`, `approval_denied`, `partial_grid_unknown`), but cannot simulate arbitrary live JS hydration races.
+- **Live session recordings privacy:** fixture recordings live in `bench/recordings/*.json`; any live account recording (`bench/recordings/live_*.json`) is gitignored so personal handles and post text are never committed to git.
 - **`unknown` is a valid verdict:** absence is proven **only** when the permalink redirects/404s, the profile's stated post count is readable and non-zero, rendered post anchors equal that count, and the target is absent. Partial grids, unreadable counts, and zero counts produce `unknown` rather than a false `removed`. Currently the verifier reads `[data-post-count]` and `a[data-post-anchor]` markers that exist only on the test fixture; real social accounts return `unknown` until per-platform adapters are added.

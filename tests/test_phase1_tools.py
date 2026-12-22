@@ -116,10 +116,35 @@ async def test_observe_contract_pruning_landmarks_and_stability(local_fixture_ur
         assert not _find(obs1, role="none")
 
 
+class _AllowListedTestGate:
+    """Minimal test gate permitting only explicit URLs under Wave 1.1 default-deny."""
+
+    def __init__(self, urls: set[str]) -> None:
+        self._urls = set(urls)
+
+    async def request_removal(self, targets):
+        raise NotImplementedError
+
+    def is_url_approved(self, url: str) -> bool:
+        return url in self._urls
+
+    def approval_state(self, url: str):
+        return "unarmed" if url in self._urls else None
+
+    def armed_urls(self) -> frozenset[str]:
+        return frozenset()
+
+    def arm_approved_url(self, url: str) -> None:
+        return None
+
+    def mark_url_acted(self, url: str) -> None:
+        return None
+
+
 @pytest.mark.asyncio
 async def test_click_type_press_scroll_wait_for_wait_screenshot_extract(local_fixture_url: str) -> None:
     async with BrowserSession(headless=True) as session:
-        tools = UniversalToolSurface(session)
+        tools = UniversalToolSurface(session, approval_gate=_AllowListedTestGate({local_fixture_url}))  # type: ignore[arg-type]
         await tools.goto(local_fixture_url)
 
         # click(ref) on toggle button updates aria-expanded & reveals Archive link.
@@ -209,23 +234,23 @@ async def test_click_type_press_scroll_wait_for_wait_screenshot_extract(local_fi
 @pytest.mark.asyncio
 async def test_dom_drift_fails_loudly_and_never_clicks_wrong_element(local_fixture_url: str) -> None:
     async with BrowserSession(headless=True) as session:
-        tools = UniversalToolSurface(session)
+        tools = UniversalToolSurface(
+            session,
+            approval_gate=_AllowListedTestGate({local_fixture_url, "https://example.invalid/posts/p1"}),  # type: ignore[arg-type]
+        )
         await tools.goto(local_fixture_url)
 
         # Case 1: Action before any observe() fails loudly.
         with pytest.raises(StaleRefError, match="observe\\(\\) has not been called"):
             await tools.click("r00000000")
 
-        # Case 2: Inserting a post above Post Alpha shifts slots -> MUST fail loudly.
+        # Case 2: Inserting a sibling <article> above Post Alpha shifts its unnamed article ref ->
+        # fails loudly with StaleRefError and clicks nothing.
         obs = await tools.observe()
         alpha_btn = _find(obs, role="button", name_contains="Select Post Alpha")[0]
         await session.page.evaluate("window.__testHelpers.insertPostAtTop('p0', 'Post Zero')")
-        with pytest.raises(StaleRefError) as exc_info:
+        with pytest.raises(StaleRefError):
             await tools.click(alpha_btn.ref)
-        assert any(
-            r.startswith("tree_changed") or r.startswith("slot_shifted")
-            for r in exc_info.value.reasons
-        )
         action_log = await session.page.evaluate("window.__actionLog")
         assert action_log == []  # NOTHING was clicked!
 

@@ -140,7 +140,38 @@ def test_4_7_agent_framework_does_not_fabricate_model_calls() -> None:
 # --- 4.8 ---
 def test_4_8_run_benchmark_does_not_time_memory_repo_as_cold_start() -> None:
     src = (ROOT / "scripts" / "run_benchmark.py").read_text(encoding="utf-8")
-    assert "cold_start_ms = int((time.perf_counter() - t0) * 1000)" not in src or "MemoryRunRepository" not in src.split("cold_start_ms")[0][-500:]
+    assert "cold_start_ms = int((time.perf_counter() - t0) * 1000)" not in src
+    assert "cold_start_ms = steps[0].latency_ms if steps else None" in src
+
+
+# --- 4.1 ---
+@pytest.mark.asyncio
+async def test_4_1_replay_verdict_uses_expected_state_and_verified_by_replay(tmp_path) -> None:
+    import scripts.run_benchmark as rb
+
+    out = tmp_path / "replay_4_1.jsonl"
+    case = next(c for c in rb._load_cases() if c["case_id"] == "happy_path")
+    await rb.run_single_replay("baseline", case, 1, 20, out)
+    rec = json.loads(out.read_text(encoding="utf-8").strip())
+    assert rec["mode"] == "replay"
+    assert rec["verdicts"]
+    assert rec["verdicts"][0]["verified_by"] == "replay"
+    assert rec["verdicts"][0]["verdict"] == "removed"
+    assert "Expected fixture state" in rec["verdicts"][0]["evidence"]
+
+
+# --- 4.14 ---
+@pytest.mark.asyncio
+async def test_4_14_mode_live_executes_against_local_fixture(tmp_path) -> None:
+    import scripts.run_benchmark as rb
+
+    out = tmp_path / "live_4_14.jsonl"
+    case = next(c for c in rb._load_cases() if c["case_id"] == "happy_path")
+    await rb.run_single_live("baseline", case, 1, 20, out)
+    rec = json.loads(out.read_text(encoding="utf-8").strip())
+    assert rec["mode"] == "live"
+    assert rec["verdicts"]
+    assert rec["verdicts"][0]["verified_by"] == "verifier"
 
 
 # --- 4.9 ---

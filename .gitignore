@@ -23,6 +23,7 @@ frontend/dist/
 scripts/*_verify*.png
 *.png
 bench/records.jsonl
+bench/recordings/live_*.json
 
 # OS / Editor
 .DS_Store

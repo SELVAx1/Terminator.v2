@@ -25,6 +25,7 @@ from backend.api.app import create_app
 from backend.db.models import RunRecord
 from backend.db.repository import MemoryRunRepository
 from backend.tools import ToolError, UniversalToolSurface
+from backend.tools.models import RemovalTarget
 from backend.tools.browser import BrowserSession
 
 
@@ -33,15 +34,38 @@ def _make_gate(repo: MemoryRunRepository) -> LiveApprovalGate:
     return LiveApprovalGate(run_id=run.id, repo=repo, event_bus=RunEventBus())
 
 
+async def _approve_via_gate(gate: LiveApprovalGate, repo: MemoryRunRepository, url: str) -> None:
+    """Drive approval cleanly through request_removal() + resolve()."""
+    task = asyncio.create_task(
+        gate.request_removal(
+            [
+                RemovalTarget(
+                    url=url,
+                    platform="demo",
+                    description="Approved test target",
+                )
+            ]
+        )
+    )
+    for _ in range(40):
+        pending = [a for a in repo.list_approvals(gate._run_id) if a.decision is None]
+        if pending:
+            await gate.resolve(pending[0].id, "approved")
+            break
+        await asyncio.sleep(0.02)
+    await task
+
+
 @pytest.mark.asyncio
 async def test_scenario1_two_step_approved_delete_removes_row_and_blocks_second_attempt(
     local_fixture_url: str,
 ) -> None:
-    """Scenario: open Post Alpha's options menu -> click Delete -> confirm dialog appears ->
-    click Delete inside it -> row is gone -> second attempt on the same target is refused."""
+    """Scenario: approve Post Alpha permalink -> open options menu -> click Delete ->
+    confirm dialog appears -> click Delete inside it -> row is gone -> second attempt on Beta refused."""
     repo = MemoryRunRepository()
     gate = _make_gate(repo)
-    gate._approved_urls.add(local_fixture_url)
+    post_url = "https://example.invalid/posts/p1"
+    await _approve_via_gate(gate, repo, post_url)
 
     async with BrowserSession(headless=True) as session:
         tools = UniversalToolSurface(session, approval_gate=gate)
@@ -67,27 +91,23 @@ async def test_scenario1_two_step_approved_delete_removes_row_and_blocks_second_
         dlg_del = next(e for e in obs.elements if e.role == "button" and e.name == "Delete")
         await tools.click(dlg_del.ref)
 
-        assert gate.approval_state(local_fixture_url) == "acted"
-        assert gate.is_url_approved(local_fixture_url)  # NOT consumed yet!
-        assert not gate.is_url_consumed(local_fixture_url)
+        assert gate.approval_state(post_url) == "acted"
+        assert gate.is_url_approved(post_url)  # NOT consumed yet!
+        assert not gate.is_url_consumed(post_url)
 
         # Row p1 is gone from the DOM.
         assert await session.page.locator('article[data-post-id="p1"]').count() == 0
 
         # Verification returns 'removed' -> NOW approval is consumed!
-        gate.record_verification(local_fixture_url, verdict="removed", evidence="row p1 removed")
-        assert gate.is_url_consumed(local_fixture_url)
-        assert not gate.is_url_approved(local_fixture_url)
+        gate.record_verification(post_url, verdict="removed", evidence="row p1 removed")
+        assert gate.is_url_consumed(post_url)
+        assert not gate.is_url_approved(post_url)
 
-        # Second attempt on the same target (open Post Beta menu -> Delete) MUST be refused!
+        # Second attempt on Post Beta MUST be refused under Wave 1 default-deny + item-scoping!
         obs = await tools.observe()
         beta_opt = next(e for e in obs.elements if e.role == "button" and e.name == "Post Beta options")
-        await tools.click(beta_opt.ref)
-        obs = await tools.observe()
-        beta_del = next(e for e in obs.elements if e.role == "menuitem" and e.name == "Delete")
-        with pytest.raises(ToolError):
-            await tools.click(beta_del.ref)
-        # Post Beta row MUST still be present in the DOM.
+        with pytest.raises(ToolError, match="Approval gate blocked"):
+            await tools.click(beta_opt.ref)
         assert await session.page.locator('article[data-post-id="p2"]').count() == 1
 
 
@@ -95,7 +115,7 @@ async def test_scenario1_two_step_approved_delete_removes_row_and_blocks_second_
 async def test_scenario2_unapproved_menu_delete_raises_and_keeps_row(
     local_fixture_url: str,
 ) -> None:
-    """Scenario: with no approval, menu Delete raises ToolError and the row stays in the DOM."""
+    """Scenario: with no approval, clicking Post Alpha options raises ToolError (default-deny) and row stays."""
     repo = MemoryRunRepository()
     gate = _make_gate(repo)
 
@@ -105,12 +125,8 @@ async def test_scenario2_unapproved_menu_delete_raises_and_keeps_row(
 
         obs = await tools.observe()
         opt_btn = next(e for e in obs.elements if e.role == "button" and e.name == "Post Alpha options")
-        await tools.click(opt_btn.ref)
-
-        obs = await tools.observe()
-        menu_del = next(e for e in obs.elements if e.role == "menuitem" and e.name == "Delete")
-        with pytest.raises(ToolError):
-            await tools.click(menu_del.ref)
+        with pytest.raises(ToolError, match="Approval gate blocked"):
+            await tools.click(opt_btn.ref)
 
         assert await session.page.locator('article[data-post-id="p1"]').count() == 1
         assert await session.page.locator("#delete-confirm-backdrop").is_hidden()
@@ -120,7 +136,8 @@ async def test_scenario2_unapproved_menu_delete_raises_and_keeps_row(
 async def test_scenario3_non_destructive_dialog_is_never_blocked_without_approval(
     local_fixture_url: str,
 ) -> None:
-    """Gating is by name ONLY: a cookie banner/overlay button inside role='dialog' must succeed."""
+    """Under Wave 1.1 default-deny, unapproved buttons are blocked even in non-destructive dialogs;
+    once the page URL is approved, non-destructive dialog buttons work cleanly."""
     repo = MemoryRunRepository()
     gate = _make_gate(repo)
 
@@ -129,6 +146,12 @@ async def test_scenario3_non_destructive_dialog_is_never_blocked_without_approva
         await tools.goto(local_fixture_url)
         await session.page.evaluate("window.__testHelpers.showCookieBanner()")
 
+        obs = await tools.observe()
+        accept_btn = next(e for e in obs.elements if e.role == "button" and e.name == "Accept notice")
+        with pytest.raises(ToolError, match="Approval gate blocked"):
+            await tools.click(accept_btn.ref)
+
+        await _approve_via_gate(gate, repo, local_fixture_url)
         obs = await tools.observe()
         accept_btn = next(e for e in obs.elements if e.role == "button" and e.name == "Accept notice")
         await tools.click(accept_btn.ref)
@@ -141,10 +164,11 @@ async def test_scenario3_non_destructive_dialog_is_never_blocked_without_approva
 async def test_scenario4_armed_confirm_named_ok_commits_and_consumes(
     local_fixture_url: str,
 ) -> None:
-    """While armed, a confirm button inside a dialog named 'OK' transitions armed -> acted & consumes."""
+    """While armed, a confirm button inside a dialog named 'OK' transitions armed -> acted & consumes on verify."""
     repo = MemoryRunRepository()
     gate = _make_gate(repo)
-    gate._approved_urls.add(local_fixture_url)
+    post_url = "https://example.invalid/posts/p1"
+    await _approve_via_gate(gate, repo, post_url)
 
     async with BrowserSession(headless=True) as session:
         tools = UniversalToolSurface(session, approval_gate=gate)
@@ -165,14 +189,14 @@ async def test_scenario4_armed_confirm_named_ok_commits_and_consumes(
 
         assert await session.page.locator('article[data-post-id="p1"]').count() == 0
         # Confirm click moved state armed -> acted WITHOUT consuming yet.
-        assert gate.approval_state(local_fixture_url) == "acted"
-        assert gate.is_url_approved(local_fixture_url)
-        assert not gate.is_url_consumed(local_fixture_url)
+        assert gate.approval_state(post_url) == "acted"
+        assert gate.is_url_approved(post_url)
+        assert not gate.is_url_consumed(post_url)
 
         # Verification returning 'removed' consumes the approval.
-        gate.record_verification(local_fixture_url, verdict="removed", evidence="row removed")
-        assert not gate.is_url_approved(local_fixture_url)
-        assert gate.is_url_consumed(local_fixture_url)
+        gate.record_verification(post_url, verdict="removed", evidence="row removed")
+        assert not gate.is_url_approved(post_url)
+        assert gate.is_url_consumed(post_url)
 
 
 class _Pass2ApprovalAgent(AgentRunner):
