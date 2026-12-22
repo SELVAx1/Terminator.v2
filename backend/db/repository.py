@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Any
@@ -27,6 +28,10 @@ class RunRepository(ABC):
     """Explicit CRUD boundary for accounts, runs, run_steps, approvals, and results."""
 
     backend_name: str
+
+    def verify_schema(self) -> None:
+        """Verify required tables are present and accessible; raise RuntimeError naming the table."""
+        return None
 
     @abstractmethod
     def list_accounts(self) -> list[AccountRecord]: ...
@@ -53,6 +58,12 @@ class RunRepository(ABC):
 
     @abstractmethod
     def increment_account_daily_actions(self, platform: str, delta: int = 1) -> int: ...
+
+    @abstractmethod
+    def reserve_daily_actions(self, account_id: str, delta: int = 1) -> bool: ...
+
+    @abstractmethod
+    def release_daily_actions(self, account_id: str, delta: int = 1) -> None: ...
 
     @abstractmethod
     def create_extension_code(
@@ -122,6 +133,7 @@ class MemoryRunRepository(RunRepository):
     backend_name = "memory"
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._accounts: dict[str, AccountRecord] = {}
         self._account_blobs: dict[str, bytes] = {}
         self._extension_codes: dict[str, dict[str, Any]] = {}
@@ -176,15 +188,49 @@ class MemoryRunRepository(RunRepository):
             self._account_blobs.pop(acc.id, None)
 
     def increment_account_daily_actions(self, platform: str, delta: int = 1) -> int:
-        acc = self.get_account_by_platform(platform)
-        if acc is None:
-            return 0
-        today = utc_now().date().isoformat()
-        count = (acc.daily_action_count if acc.daily_action_date == today else 0) + delta
-        self._accounts[acc.id] = acc.model_copy(
-            update={"daily_action_count": count, "daily_action_date": today, "updated_at": utc_now()}
-        )
-        return count
+        with self._lock:
+            acc = self.get_account_by_platform(platform)
+            if acc is None:
+                return 0
+            today = utc_now().date().isoformat()
+            count = (acc.daily_action_count if acc.daily_action_date == today else 0) + delta
+            self._accounts[acc.id] = acc.model_copy(
+                update={"daily_action_count": count, "daily_action_date": today, "updated_at": utc_now()}
+            )
+            return count
+
+    def reserve_daily_actions(self, account_id: str, delta: int = 1) -> bool:
+        with self._lock:
+            acc = self._accounts.get(account_id)
+            if acc is None:
+                return True
+            today = utc_now().date().isoformat()
+            used = acc.daily_action_count if acc.daily_action_date == today else 0
+            if used + delta > acc.daily_action_limit:
+                return False
+            self._accounts[acc.id] = acc.model_copy(
+                update={
+                    "daily_action_count": used + delta,
+                    "daily_action_date": today,
+                    "updated_at": utc_now(),
+                }
+            )
+            return True
+
+    def release_daily_actions(self, account_id: str, delta: int = 1) -> None:
+        with self._lock:
+            acc = self._accounts.get(account_id)
+            if acc is None:
+                return
+            today = utc_now().date().isoformat()
+            used = acc.daily_action_count if acc.daily_action_date == today else 0
+            self._accounts[acc.id] = acc.model_copy(
+                update={
+                    "daily_action_count": max(0, used - delta),
+                    "daily_action_date": today,
+                    "updated_at": utc_now(),
+                }
+            )
 
     def create_extension_code(
         self, code: str, platform: str, expires_at: datetime, *, session_id: str | None = None
@@ -326,6 +372,24 @@ class SupabaseRepository(RunRepository):
 
         self._client = create_client(self._url, self._key)
 
+    def verify_schema(self) -> None:
+        required_tables = (
+            "schema_migrations",
+            "accounts",
+            "runs",
+            "run_steps",
+            "approvals",
+            "results",
+            "extension_codes",
+        )
+        for table in required_tables:
+            try:
+                self._client.table(table).select("*").limit(0).execute()
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Schema check failed for table '{table}': {exc}"
+                ) from exc
+
     def list_accounts(self) -> list[AccountRecord]:
         res = (
             self._client.table("accounts")
@@ -406,15 +470,21 @@ class SupabaseRepository(RunRepository):
         self._client.table("accounts").delete().eq("platform", platform.lower()).execute()
 
     def increment_account_daily_actions(self, platform: str, delta: int = 1) -> int:
-        acc = self.get_account_by_platform(platform)
-        if acc is None:
-            return 0
-        today = utc_now().date().isoformat()
-        count = (acc.daily_action_count if acc.daily_action_date == today else 0) + delta
-        self._client.table("accounts").update(
-            {"daily_action_count": count, "daily_action_date": today, "updated_at": utc_now().isoformat()}
-        ).eq("id", acc.id).execute()
-        return count
+        res = self._client.rpc(
+            "increment_daily_actions", {"p_platform": platform.lower(), "p_delta": delta}
+        ).execute()
+        return int(res.data) if res.data is not None else 0
+
+    def reserve_daily_actions(self, account_id: str, delta: int = 1) -> bool:
+        res = self._client.rpc(
+            "reserve_daily_actions", {"p_account_id": account_id, "p_delta": delta}
+        ).execute()
+        return bool(res.data)
+
+    def release_daily_actions(self, account_id: str, delta: int = 1) -> None:
+        self._client.rpc(
+            "release_daily_actions", {"p_account_id": account_id, "p_delta": delta}
+        ).execute()
 
     def create_extension_code(
         self, code: str, platform: str, expires_at: datetime, *, session_id: str | None = None

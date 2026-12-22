@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlparse
 
 from backend.accounts.platforms import PlatformSpec, get_platform_spec, is_domain_allowed
 
@@ -169,7 +170,24 @@ def validate_and_normalize_storage_state(
     primary_cookie = by_name[spec.primary_session_cookie]
     expires_at, status = _compute_expiry(primary_cookie, current)
 
-    origins = parsed.get("origins") if isinstance(parsed.get("origins"), list) else []
+    raw_origins = parsed.get("origins")
+    origins: list[dict[str, Any]] = []
+    if isinstance(raw_origins, list):
+        bad_origins: list[str] = []
+        for entry in raw_origins:
+            if not isinstance(entry, dict):
+                raise CookieValidationError("Every origin entry must be an object.")
+            origin_url = str(entry.get("origin") or "")
+            host = (urlparse(origin_url).hostname or "").strip().lower()
+            if not host or not is_domain_allowed(host, spec):
+                bad_origins.append(origin_url or "<empty>")
+            else:
+                origins.append(entry)
+        if bad_origins:
+            allowed = ", ".join(spec.domain_allowlist)
+            raise CookieValidationError(
+                f"Origin(s) outside {spec.display_name} allowlist ({allowed}): {', '.join(bad_origins)}"
+            )
     normalized_state = {"cookies": normalized_cookies, "origins": origins}
 
     return ValidatedSession(

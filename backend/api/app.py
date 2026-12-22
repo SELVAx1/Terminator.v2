@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import importlib.util
 import json
 import os
@@ -58,6 +59,7 @@ class CreateRunRequest(BaseModel):
 
 class ApprovalDecisionRequest(BaseModel):
     decision: Literal["approved", "rejected"]
+    approval_token: str | None = None
 
 
 class ExtensionConnectRequest(BaseModel):
@@ -95,6 +97,7 @@ def create_app(
     agent_factory: dict[str, AgentRunner] | None = None,
     probe_fn: ProbeFn | None = None,
     session_dir: Path | None = None,
+    run_timeout_seconds: float | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Terminator v2", version="0.4.0")
     app.add_middleware(
@@ -111,12 +114,20 @@ def create_app(
     )
 
     store = repo or create_repository_from_env()
+    # 0.2: Fail loudly at startup if Supabase schema tables are missing or inaccessible.
+    store.verify_schema()
     bus = event_bus or RunEventBus()
     account_service = AccountService(store, probe_fn=probe_fn)
     run_messages: dict[str, list[dict[str, Any]]] = {}
     run_gates: dict[str, LiveApprovalGate] = {}
     run_tasks: dict[str, asyncio.Task[None]] = {}
+    run_approval_tokens: dict[str, str] = {}
     injected_agents = agent_factory or {}
+    effective_run_timeout = (
+        float(run_timeout_seconds)
+        if run_timeout_seconds is not None
+        else float(os.environ.get("TERMINATOR_RUN_TIMEOUT_SECONDS", "300"))
+    )
 
     # Safe startup sweep: deletes orphaned files ONLY if account row is absent AND >24h old.
     # If ownership lookup fails, sweep does nothing at all.
@@ -249,10 +260,23 @@ def create_app(
         return {"run_id": run_id, "status": run.status}
 
     @app.post("/api/approvals/{approval_id}/decision")
-    async def decide_approval(approval_id: str, body: ApprovalDecisionRequest) -> dict[str, Any]:
+    async def decide_approval(
+        approval_id: str,
+        body: ApprovalDecisionRequest,
+        request: Request,
+    ) -> dict[str, Any]:
         approval = store.get_approval(approval_id)
         if approval is None:
             raise HTTPException(status_code=404, detail=f"Approval not found: {approval_id}")
+
+        # Wave 2 (2.1): require per-run token minted at run creation.
+        expected_token = run_approval_tokens.get(approval.run_id)
+        provided_token = request.headers.get("X-Run-Approval-Token") or body.approval_token or ""
+        if not expected_token or not provided_token or not hmac.compare_digest(provided_token, expected_token):
+            raise HTTPException(
+                status_code=403,
+                detail="Missing or invalid per-run approval token.",
+            )
 
         gate = run_gates.get(approval.run_id)
         try:
@@ -298,68 +322,16 @@ def create_app(
             run_messages.setdefault(run_id, []).append(msg)
             await bus.publish(run_id, "message", msg)
 
-        try:
-            running = store.update_run_status(run_id, "running")
-            await bus.publish(run_id, "run_status", running.model_dump(mode="json"))
+        session: BrowserSession | None = None
 
-            async with BrowserSession(
-                headless=headless,
-                config=DEFAULT_BROWSER_CONFIG,
-                storage_state=storage_state,
-            ) as session:
-                surface = UniversalToolSurface(session, approval_gate=gate)
-                instrumented = InstrumentedToolSurface(
-                    surface,
-                    run_id=run_id,
-                    repo=store,
-                    event_bus=bus,
-                    step_budget=step_budget,
-                )
-                result = await agent.run(
-                    objective=objective,
-                    tools=instrumented,
-                    emit_message=emit_message,
-                )
+        async def _close_browser_shielded() -> None:
+            nonlocal session
+            if session is not None:
+                s = session
+                session = None
+                await asyncio.shield(s.__aexit__(None, None, None))
 
-                # Item 3: Post-loop verifier runs using the same bound BrowserSession
-                # BEFORE session teardown, writing verdict + evidence + verified_by='verifier'.
-                approved_approvals = [
-                    a for a in store.list_approvals(run_id) if a.decision == "approved"
-                ]
-                verify_list = [
-                    {**t, "approval_id": a.id}
-                    for a in approved_approvals
-                    for t in a.targets
-                    if t.get("url") in gate.approved_urls
-                ]
-                if verify_list:
-                    await verify_targets(
-                        session=session,
-                        repo=store,
-                        run_id=run_id,
-                        targets=verify_list,
-                        gate=gate,
-                        event_bus=bus,
-                    )
-
-            if platform and gate.approved_urls:
-                store.increment_account_daily_actions(platform, len(gate.approved_urls))
-
-            steps = store.list_steps(run_id)
-            totals = {
-                "steps": len(steps),
-                "tool_calls": len(steps),
-                "errors": sum(1 for s in steps if s.outcome == "error"),
-                "tokens_in": result.tokens_in,
-                "tokens_out": result.tokens_out,
-                "latency_ms": sum(s.latency_ms for s in steps),
-            }
-            for res_rec in store.list_results(run_id):
-                await bus.publish(run_id, "result", res_rec.model_dump(mode="json"))
-            done = store.update_run_status(run_id, "completed", finished_at=utc_now(), totals=totals)
-            await bus.publish(run_id, "run_status", done.model_dump(mode="json"))
-            await bus.publish(run_id, "done", {"status": "completed", "totals": totals})
-        except asyncio.CancelledError:
+        async def _finalize_stopped() -> None:
             steps = store.list_steps(run_id)
             totals = {
                 "steps": len(steps),
@@ -377,6 +349,99 @@ def create_app(
             await emit_message("Stopped by user. Stored account state was not touched.", role="assistant")
             await bus.publish(run_id, "run_status", stopped.model_dump(mode="json"))
             await bus.publish(run_id, "done", {"status": "stopped", "totals": totals})
+
+        try:
+            running = store.update_run_status(run_id, "running")
+            await bus.publish(run_id, "run_status", running.model_dump(mode="json"))
+
+            session = BrowserSession(
+                headless=headless,
+                config=DEFAULT_BROWSER_CONFIG,
+                storage_state=storage_state,
+            )
+            await session.__aenter__()
+            surface = UniversalToolSurface(session, approval_gate=gate)
+            instrumented = InstrumentedToolSurface(
+                surface,
+                run_id=run_id,
+                repo=store,
+                event_bus=bus,
+                step_budget=step_budget,
+            )
+            # Wave 5 (5.2): run-level timeout so a hung call never stays running forever.
+            result = await asyncio.wait_for(
+                agent.run(
+                    objective=objective,
+                    tools=instrumented,
+                    emit_message=emit_message,
+                ),
+                timeout=effective_run_timeout,
+            )
+
+            # Item 3: Post-loop verifier runs using the same bound BrowserSession
+            # BEFORE session teardown, writing verdict + evidence + verified_by='verifier'.
+            approved_approvals = [
+                a for a in store.list_approvals(run_id) if a.decision == "approved"
+            ]
+            verify_list = [
+                {**t, "approval_id": a.id}
+                for a in approved_approvals
+                for t in a.targets
+                if t.get("url") in gate.approved_urls
+            ]
+            if verify_list:
+                await verify_targets(
+                    session=session,
+                    repo=store,
+                    run_id=run_id,
+                    targets=verify_list,
+                    gate=gate,
+                    event_bus=bus,
+                )
+
+            await _close_browser_shielded()
+
+            # Wave 2 (2.2/2.3): granted count survives verification consumption.
+            # When account_id is bound, slots were already reserved atomically at mint time.
+            if platform and not account_id and gate.granted_count > 0:
+                store.increment_account_daily_actions(platform, gate.granted_count)
+
+            steps = store.list_steps(run_id)
+            totals = {
+                "steps": len(steps),
+                "tool_calls": len(steps),
+                "errors": sum(1 for s in steps if s.outcome == "error"),
+                "tokens_in": result.tokens_in,
+                "tokens_out": result.tokens_out,
+                "latency_ms": sum(s.latency_ms for s in steps),
+            }
+            for res_rec in store.list_results(run_id):
+                await bus.publish(run_id, "result", res_rec.model_dump(mode="json"))
+            done = store.update_run_status(run_id, "completed", finished_at=utc_now(), totals=totals)
+            await bus.publish(run_id, "run_status", done.model_dump(mode="json"))
+            await bus.publish(run_id, "done", {"status": "completed", "totals": totals})
+        except asyncio.CancelledError:
+            # Wave 5 (5.3): shield browser close and terminal DB/SSE writes from a second cancel.
+            try:
+                await _close_browser_shielded()
+            except asyncio.CancelledError:
+                pass
+            await asyncio.shield(_finalize_stopped())
+        except asyncio.TimeoutError:
+            steps = store.list_steps(run_id)
+            totals = {
+                "steps": len(steps),
+                "tool_calls": len(steps),
+                "errors": sum(1 for s in steps if s.outcome == "error"),
+                "latency_ms": sum(s.latency_ms for s in steps),
+            }
+            msg = f"Run timed out after {effective_run_timeout:.1f}s."
+            timed_out = store.update_run_status(
+                run_id, "timeout", finished_at=utc_now(), totals=totals, error_message=msg
+            )
+            await emit_message(msg, role="error")
+            await bus.publish(run_id, "run_status", timed_out.model_dump(mode="json"))
+            await bus.publish(run_id, "done", {"status": "timeout", "totals": totals, "error": msg})
         except StepBudgetExceededError as exc:
             steps = store.list_steps(run_id)
             totals = {"steps": len(steps), "errors": sum(1 for s in steps if s.outcome == "error")}
@@ -402,6 +467,10 @@ def create_app(
             await bus.publish(run_id, "run_status", failed.model_dump(mode="json"))
             await bus.publish(run_id, "done", {"status": "failed", "error": str(exc)})
         finally:
+            try:
+                await _close_browser_shielded()
+            except Exception:
+                pass
             gate.cancel_all()
             run_gates.pop(run_id, None)
             run_tasks.pop(run_id, None)
@@ -477,6 +546,7 @@ def create_app(
             {"role": "user", "text": run.objective, "timestamp": run.started_at.isoformat()}
         ]
 
+        run_approval_tokens[run.id] = secrets.token_urlsafe(24)
         task = asyncio.create_task(
             _execute_run(
                 run.id,
@@ -491,7 +561,9 @@ def create_app(
         )
         run_tasks[run.id] = task
 
-        return JSONResponse(status_code=201, content=run.model_dump(mode="json"))
+        resp_payload = run.model_dump(mode="json")
+        resp_payload["approval_token"] = run_approval_tokens[run.id]
+        return JSONResponse(status_code=201, content=resp_payload)
 
     @app.get("/api/runs/{run_id}/events")
     async def stream_run_events(run_id: str, request: Request) -> StreamingResponse:
@@ -503,29 +575,32 @@ def create_app(
             return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
         async def generator():
-            yield _sse("run_status", run.model_dump(mode="json"))
-            for msg in run_messages.get(run_id, []):
-                yield _sse("message", msg)
-            for step in store.list_steps(run_id):
-                yield _sse("step", step.model_dump(mode="json"))
-            for approval in store.list_approvals(run_id):
-                yield _sse("approval_requested", approval.model_dump(mode="json"))
-                if approval.decision is not None:
-                    yield _sse("approval_decided", approval.model_dump(mode="json"))
-            for result in store.list_results(run_id):
-                yield _sse("result", result.model_dump(mode="json"))
+            # Wave 5 (5.1): subscribe FIRST so a 'done' event published during replay is never lost.
+            async with bus.subscription(run_id) as queue:
+                yield _sse("run_status", run.model_dump(mode="json"))
+                for msg in run_messages.get(run_id, []):
+                    yield _sse("message", msg)
+                for step in store.list_steps(run_id):
+                    yield _sse("step", step.model_dump(mode="json"))
+                for approval in store.list_approvals(run_id):
+                    yield _sse("approval_requested", approval.model_dump(mode="json"))
+                    if approval.decision is not None:
+                        yield _sse("approval_decided", approval.model_dump(mode="json"))
+                for result in store.list_results(run_id):
+                    yield _sse("result", result.model_dump(mode="json"))
 
-            latest = store.get_run(run_id)
-            if latest and latest.status in ("completed", "stopped", "failed", "budget_exhausted", "timeout"):
-                yield _sse("done", {"status": latest.status, "totals": latest.totals, "error": latest.error_message})
-                return
+                latest = store.get_run(run_id)
+                if latest and latest.status in ("completed", "stopped", "failed", "budget_exhausted", "timeout"):
+                    yield _sse("done", {"status": latest.status, "totals": latest.totals, "error": latest.error_message})
+                    return
 
-            async for event in bus.subscribe(run_id):
-                if await request.is_disconnected():
-                    break
-                yield _sse(event["type"], event["data"])
-                if event["type"] == "done":
-                    break
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    event = await queue.get()
+                    yield _sse(event["type"], event["data"])
+                    if event["type"] == "done":
+                        break
 
         return StreamingResponse(
             generator(),
@@ -540,10 +615,11 @@ def create_app(
 
         @app.get("/{full_path:path}")
         async def serve_spa(full_path: str) -> FileResponse:
-            candidate = FRONTEND_DIST_DIR / full_path
-            if full_path and candidate.is_file():
+            dist_root = FRONTEND_DIST_DIR.resolve()
+            candidate = (dist_root / full_path).resolve()
+            if full_path and candidate.is_relative_to(dist_root) and candidate.is_file():
                 return FileResponse(candidate)
-            return FileResponse(FRONTEND_DIST_DIR / "index.html")
+            return FileResponse(dist_root / "index.html")
 
     return app
 

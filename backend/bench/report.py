@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import math
 from collections import Counter, defaultdict
-from pathlib import Path
 
 from backend.bench.record import (
     DEFAULT_RECORDS_PATH,
@@ -37,6 +36,15 @@ def _median(values: list[float]) -> float:
     return (ordered[mid - 1] + ordered[mid]) / 2.0
 
 
+def _fmt_opt_sum(values: list[int | None]) -> str:
+    measured = [v for v in values if v is not None]
+    if not measured:
+        return "n/a"
+    total = sum(measured)
+    missing = len(values) - len(measured)
+    return f"{total}" if missing == 0 else f"{total} ({missing} n/a)"
+
+
 def generate_markdown_report(records: list[BenchRecord]) -> str:
     if not records:
         return "No benchmark records found in bench/records.jsonl."
@@ -46,11 +54,25 @@ def generate_markdown_report(records: list[BenchRecord]) -> str:
         by_mode[rec.mode].append(rec)
 
     sections: list[str] = ["# Terminator v2 — Comparison Report", ""]
-    models_seen = sorted({r.model_id for r in records if r.framework != "baseline"})
-    sections.append(
-        f"> All LLM arms ran the same model (`{', '.join(models_seen) or 'none'}`) at `temperature=0.0`, "
-        "comparing orchestration on a constant model (not models against each other)."
-    )
+
+    # Wave 4 (4.9): compare model_id PER LLM ARM and warn loudly on mismatch.
+    llm_models_by_arm: dict[str, set[str]] = defaultdict(set)
+    for r in records:
+        if r.framework != "baseline":
+            llm_models_by_arm[r.framework].add(r.model_id)
+
+    all_llm_models = sorted({m for ms in llm_models_by_arm.values() for m in ms})
+    if len(all_llm_models) > 1:
+        detail = ", ".join(f"`{arm}`={sorted(ms)}" for arm, ms in sorted(llm_models_by_arm.items()))
+        sections.append(
+            f"> **WARNING: MODEL MISMATCH** across LLM arms ({detail}). "
+            "Cross-arm comparison is INVALID until all LLM arms run the same model id."
+        )
+    else:
+        sections.append(
+            f"> All LLM arms ran the same model (`{all_llm_models[0] if all_llm_models else 'none'}`) "
+            "at `temperature=0.0`, comparing orchestration on a constant model (not models against each other)."
+        )
     sections.append("")
 
     for mode in ("replay", "live"):
@@ -96,8 +118,8 @@ def generate_markdown_report(records: list[BenchRecord]) -> str:
             steps_list = [float(len(r.tool_calls)) for r in rows]
             total_calls = sum(len(r.tool_calls) for r in rows)
             wasted = sum(count_wasted_calls(r.tool_calls) for r in rows)
-            tin = sum(r.tokens_in for r in rows)
-            tout = sum(r.tokens_out for r in rows)
+            tin_str = _fmt_opt_sum([r.tokens_in for r in rows])
+            tout_str = _fmt_opt_sum([r.tokens_out for r in rows])
             verdicts = Counter(v.verdict for r in rows for v in r.verdicts)
             verdict_str = ", ".join(f"{k}:{v}" for k, v in sorted(verdicts.items())) or "—"
             failures = Counter(r.failure_mode for r in rows)
@@ -106,18 +128,19 @@ def generate_markdown_report(records: list[BenchRecord]) -> str:
             if mode == "replay":
                 wall_sum = sum(r.wall_ms for r in rows)
                 latencies = [float(tc.latency_ms) for r in rows for tc in r.tool_calls]
-                cold = [float(r.cold_start_ms) for r in rows]
+                cold = [float(r.cold_start_ms) for r in rows if r.cold_start_ms is not None]
+                cold_str = f"{_median(cold):.0f}" if cold else "n/a"
                 sections.append(
                     f"| `{arm}` | {len(rows)} | {rate} [{rep_str}] | "
                     f"{_median(steps_list):.1f}/{_percentile(steps_list, 95):.1f} | "
-                    f"{total_calls} | {wasted} | {tin}/{tout} | {wall_sum} | "
+                    f"{total_calls} | {wasted} | {tin_str}/{tout_str} | {wall_sum} | "
                     f"{_median(latencies):.0f}/{_percentile(latencies, 95):.0f} | "
-                    f"{_median(cold):.0f} | {verdict_str} | {fail_str} |"
+                    f"{cold_str} | {verdict_str} | {fail_str} |"
                 )
             else:
                 sections.append(
                     f"| `{arm}` | {len(rows)} | {rate} (n=1 pass/case) | "
-                    f"{_median(steps_list):.1f} | {total_calls} | {wasted} | {tin}/{tout} | "
+                    f"{_median(steps_list):.1f} | {total_calls} | {wasted} | {tin_str}/{tout_str} | "
                     f"{verdict_str} | {fail_str} |"
                 )
 

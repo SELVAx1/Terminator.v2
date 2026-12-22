@@ -19,9 +19,10 @@ frontend/dist/
 !.env.example
 .sessions/
 
-# Generated local screenshots
+# Generated local screenshots & benchmark output
 scripts/*_verify*.png
 *.png
+bench/records.jsonl
 
 # OS / Editor
 .DS_Store

@@ -9,8 +9,38 @@ Every single tool call goes through InstrumentedToolSurface so:
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any, Awaitable, Callable, Literal
+
+_SECRET_FIELD_RE = re.compile(
+    r"\b(password|passcode|secret|token|api[_\s-]?key|otp|pin|ssn|cvv|auth|credential)\b",
+    re.IGNORECASE,
+)
+
+
+def _redact_observe_result(obs: ObserveResult) -> str:
+    """Wave 3 (3.2): redact value and mirrored child text for password/secret controls before persistence."""
+    secret_values: set[str] = set()
+    lines = [
+        f"URL: {obs.url}",
+        f"Title: {obs.title}",
+        f"Snapshot: {obs.snapshot_hash} ({obs.element_count} elements)",
+        "",
+    ]
+    for el in obs.elements:
+        if el.role in ("textbox", "searchbox", "combobox") and _SECRET_FIELD_RE.search(el.name or ""):
+            val = el.state.get("value")
+            if isinstance(val, str) and val:
+                secret_values.add(val)
+                redacted_state = {**el.state, "value": "[REDACTED]"}
+                lines.append(el.model_copy(update={"state": redacted_state}).format_line())
+                continue
+        if el.role == "text" and el.name in secret_values:
+            lines.append(el.model_copy(update={"name": "[REDACTED]"}).format_line())
+            continue
+        lines.append(el.format_line())
+    return "\n".join(lines)
 
 from backend.agents.events import RunEventBus
 from backend.db.models import RunStepRecord, StepOutcome
@@ -129,7 +159,7 @@ class InstrumentedToolSurface:
                 "title": r.title,
                 "snapshot_hash": r.snapshot_hash,
                 "element_count": r.element_count,
-                "formatted": r.formatted,
+                "formatted": _redact_observe_result(r),
             },
         )
 
@@ -143,9 +173,10 @@ class InstrumentedToolSurface:
         )
 
     async def type(self, ref: str, text: str) -> ActionResult:
+        # Wave 3 (3.1): persist length and redaction marker only — NEVER raw typed text.
         return await self._run_step(
             "type",
-            {"ref": ref, "text": text},
+            {"ref": ref, "text": "[REDACTED]", "length": len(text)},
             ref,
             lambda: self._surface.type(ref, text),
             lambda r: {"url": r.url, **r.details},
@@ -232,8 +263,6 @@ class InstrumentedToolSurface:
             lambda: self._surface.request_removal(targets),
             lambda r: r.model_dump(),
             outcome_fn=lambda r: (
-                "pending_approval"
-                if r.status == "pending_approval"
-                else ("approved" if r.status == "approved" else ("rejected" if r.status == "rejected" else "error"))
+                "approved" if r.status == "approved" else ("rejected" if r.status == "rejected" else "error")
             ),
         )

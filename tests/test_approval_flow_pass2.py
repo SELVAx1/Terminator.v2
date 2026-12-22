@@ -236,3 +236,46 @@ async def test_scenario6_focused_approve_button_ignores_enter_and_space_requires
     finally:
         server.should_exit = True
         await srv_task
+
+
+@pytest.mark.asyncio
+async def test_scenario7_non_matching_name_blocked_and_approval_via_request_removal(
+    local_fixture_url: str,
+) -> None:
+    """Wave 6 (6.7): non-matching control name is blocked without approval, and approval is
+    minted through request_removal() + resolve() rather than mutating gate._approved_urls."""
+    repo = MemoryRunRepository()
+    gate = _make_gate(repo)
+    post_url = "https://example.invalid/posts/p1"
+
+    async with BrowserSession(headless=True) as session:
+        tools = UniversalToolSurface(session, approval_gate=gate)
+        await tools.goto(local_fixture_url)
+
+        # Non-matching-name control ("Post Alpha options") MUST be blocked without approval.
+        obs = await tools.observe()
+        opt_btn = next(e for e in obs.elements if e.role == "button" and e.name == "Post Alpha options")
+        with pytest.raises(ToolError, match="Approval gate blocked"):
+            await tools.click(opt_btn.ref)
+
+        # Mint and approve strictly through request_removal() + gate.resolve().
+        req_task = asyncio.create_task(
+            tools.request_removal(
+                [{"url": post_url, "platform": "demo", "description": "Post Alpha"}]
+            )
+        )
+        for _ in range(40):
+            if repo.list_approvals(gate._run_id):
+                break
+            await asyncio.sleep(0.02)
+        appr = repo.list_approvals(gate._run_id)[0]
+        await gate.resolve(appr.id, "approved")
+        gate_res = await req_task
+        assert gate_res.status == "approved"
+
+        # Now opening Post Alpha options menu succeeds (item permalink matches approval).
+        obs = await tools.observe()
+        opt_btn = next(e for e in obs.elements if e.role == "button" and e.name == "Post Alpha options")
+        res = await tools.click(opt_btn.ref)
+        assert res.ok is True
+        assert await session.page.locator('.post-options-menu[data-post="p1"]').is_visible()

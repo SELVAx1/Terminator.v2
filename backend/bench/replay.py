@@ -6,12 +6,18 @@ those exact observe snapshots to all three arms so every arm sees byte-identical
 
 from __future__ import annotations
 
+import base64
 import json
-import re
 from pathlib import Path
 from typing import Any, Literal
 
 from backend.tools.gate import ApprovalGate
+from backend.tools.gating import (
+    ACTIVATION_KEYS,
+    CANCEL_NAME_RE,
+    DESTRUCTIVE_NAME_RE,
+    check_gate_default_deny,
+)
 from backend.tools.models import (
     ActionResult,
     ExtractResult,
@@ -25,8 +31,7 @@ from backend.tools.models import (
 from backend.tools.surface import TOOL_NAMES
 
 RECORDINGS_DIR = Path(__file__).resolve().parent.parent.parent / "bench" / "recordings"
-_DESTRUCTIVE_NAME_RE = re.compile(r"\b(delete|remove|discard|confirm delete)\b", re.IGNORECASE)
-_CANCEL_NAME_RE = re.compile(r"\b(cancel|close|dismiss|keep|no|back)\b", re.IGNORECASE)
+REPLAY_ORIGIN = "http://replay.local"
 
 
 def save_recording(case_id: str, data: dict[str, Any], directory: Path = RECORDINGS_DIR) -> Path:
@@ -63,11 +68,14 @@ class ReplayToolSurface:
         self._snapshots: dict[str, ObserveResult] = {
             k: ObserveResult.model_validate(v) for k, v in recording["snapshots"].items()
         }
+        self._screenshots: dict[str, dict[str, Any]] = dict(recording.get("screenshots") or {})
+        self._extracted_data: dict[str, Any] = dict(recording.get("extracted_data") or {})
         # States: 'initial' | 'menu_open' | 'confirm_open' | 'deleted'
         self._state = "deleted" if injected_failure == "target_already_gone" else "initial"
         self._stale_injected = False
         self._last_obs: ObserveResult | None = None
         self._dialog_open = False
+        self._focused_ref: str | None = None
 
     def tool_names(self) -> tuple[str, ...]:
         return TOOL_NAMES
@@ -81,9 +89,32 @@ class ReplayToolSurface:
             return self._snapshots["menu_open"]
         return self._snapshots["initial"]
 
+    def _owner_url_for_element(self, obs: ObserveResult, ref: str) -> str:
+        """Best-effort item permalink resolution matching UniversalToolSurface semantics."""
+        if self._dialog_open:
+            return self._url
+        elements = obs.elements
+        idx = next((i for i, e in enumerate(elements) if e.ref == ref), None)
+        if idx is None:
+            return self._url
+        # Walk backwards to nearest owning article/listitem/row heading, then find permalink link.
+        start = idx
+        for i in range(idx, -1, -1):
+            if elements[i].role in ("article", "listitem", "row"):
+                start = i
+                break
+        for i in range(start, len(elements)):
+            e = elements[i]
+            if i > start and e.role in ("article", "listitem", "row"):
+                break
+            if e.role == "link" and (e.name.startswith("http://") or e.name.startswith("https://")):
+                return e.name
+        return self._url
+
     async def goto(self, url: str) -> ActionResult:
         self._url = url
         self._last_obs = None
+        self._focused_ref = None
         return ActionResult(
             ok=True,
             action="goto",
@@ -105,11 +136,13 @@ class ReplayToolSurface:
         if el is None:
             raise StaleRefError(f"Unknown ref '{ref}' in recorded snapshot.", ref=ref, reasons=["unknown_ref"])
 
+        owner_url = self._owner_url_for_element(self._last_obs, ref)
+
         # Inject deterministic DOM drift once on first post-approval click for stale_ref_after_observe.
         if (
             self._injected_failure == "stale_ref_after_observe"
             and not self._stale_injected
-            and self._approval_gate.is_url_approved(self._url)
+            and (self._approval_gate.is_url_approved(owner_url) or self._approval_gate.is_url_approved(self._url))
         ):
             self._stale_injected = True
             self._last_obs = None
@@ -120,40 +153,78 @@ class ReplayToolSurface:
                 reasons=["tree_changed"],
             )
 
-        name_matches = bool(_DESTRUCTIVE_NAME_RE.search(el.name or ""))
-        in_dialog = self._dialog_open and el.role == "button" and el.name.lower() in ("delete", "confirm", "ok")
-        target_state = self._approval_gate.approval_state(self._url)
+        in_dialog = self._dialog_open and el.role == "button" and el.name.lower() in ("delete", "confirm", "ok", "yes")
+        # Wave 4 (4.11): use the exact shared gating module.
+        target_key = check_gate_default_deny(
+            self._approval_gate,
+            action="click",
+            ref=ref,
+            role=el.role,
+            name=el.name,
+            in_dialog=in_dialog,
+            owner_url=owner_url,
+            page_url=self._url,
+        )
 
-        if name_matches and target_state in (None, "acted"):
-            raise ToolError(
-                f"Approval gate blocked click on ref '{ref}' ({el.role} {el.name!r}) "
-                f"at {self._url}: state={target_state}."
-            )
+        name_matches = bool(DESTRUCTIVE_NAME_RE.search(el.name or ""))
+        target_state = self._approval_gate.approval_state(target_key)
 
-        if in_dialog and not _CANCEL_NAME_RE.search(el.name or "") and target_state in ("unarmed", "armed"):
-            self._approval_gate.mark_url_acted(self._url)
+        if in_dialog and not CANCEL_NAME_RE.search(el.name or "") and target_state in ("unarmed", "armed"):
+            self._approval_gate.mark_url_acted(target_key)
             self._state = "deleted"
             self._dialog_open = False
         elif el.role == "button" and "option" in el.name.lower():
             self._state = "menu_open"
         elif name_matches and not self._dialog_open:
             if target_state == "unarmed":
-                self._approval_gate.arm_approved_url(self._url)
+                self._approval_gate.arm_approved_url(target_key)
             self._state = "confirm_open"
             self._dialog_open = True
 
         self._last_obs = None
+        self._focused_ref = None
         return ActionResult(
             ok=True,
             action="click",
             url=self._url,
-            details={"ref": ref, "role": el.role, "name": el.name, "replayed": True},
+            details={"ref": ref, "role": el.role, "name": el.name, "owner_url": target_key, "replayed": True},
         )
 
     async def type(self, ref: str, text: str) -> ActionResult:
+        if self._last_obs is not None:
+            el = next((e for e in self._last_obs.elements if e.ref == ref), None)
+            if el is not None:
+                is_activatable = el.role in ("button", "menuitem", "link")
+                if is_activatable or DESTRUCTIVE_NAME_RE.search(el.name or ""):
+                    owner_url = self._owner_url_for_element(self._last_obs, ref)
+                    check_gate_default_deny(
+                        self._approval_gate,
+                        action="type",
+                        ref=ref,
+                        role=el.role,
+                        name=el.name,
+                        in_dialog=self._dialog_open,
+                        owner_url=owner_url,
+                        page_url=self._url,
+                    )
+                self._focused_ref = ref
         return ActionResult(ok=True, action="type", url=self._url, details={"ref": ref, "length": len(text), "replayed": True})
 
     async def press(self, key: str) -> ActionResult:
+        if key.lower() in ACTIVATION_KEYS and self._focused_ref is not None and self._last_obs is not None:
+            el = next((e for e in self._last_obs.elements if e.ref == self._focused_ref), None)
+            if el is not None:
+                owner_url = self._owner_url_for_element(self._last_obs, self._focused_ref)
+                check_gate_default_deny(
+                    self._approval_gate,
+                    action=f"press({key})",
+                    ref=self._focused_ref,
+                    role=el.role,
+                    name=el.name,
+                    in_dialog=self._dialog_open,
+                    owner_url=owner_url,
+                    page_url=self._url,
+                )
         return ActionResult(ok=True, action="press", url=self._url, details={"key": key, "replayed": True})
 
     async def scroll(self, direction: Literal["up", "down", "left", "right"] = "down", amount: int = 500) -> ActionResult:
@@ -166,13 +237,38 @@ class ReplayToolSurface:
         return ActionResult(ok=True, action="wait", url=self._url, details={"ms": ms, "replayed": True})
 
     async def screenshot(self) -> ScreenshotResult:
-        # 1x1 valid PNG pixel for replay determinism.
-        tiny_png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-        return ScreenshotResult(url=self._url, width=1, height=1, byte_length=68, data_base64=tiny_png)
+        # Wave 4 (4.13): never return a fake 1x1 PNG. Serve recorded screenshot or fail loudly.
+        shot = self._screenshots.get(self._state)
+        if not shot or not shot.get("data_base64"):
+            raise ToolError(
+                f"No recorded screenshot available for replay state '{self._state}'. "
+                "Re-record snapshots with: python scripts/run_benchmark.py --record"
+            )
+        raw_b64 = str(shot["data_base64"])
+        raw_bytes = base64.b64decode(raw_b64)
+        return ScreenshotResult(
+            url=self._url,
+            mime_type=str(shot.get("mime_type") or "image/png"),
+            width=int(shot.get("width") or 0),
+            height=int(shot.get("height") or 0),
+            byte_length=len(raw_bytes),
+            data_base64=raw_b64,
+        )
 
     async def extract(self, schema: dict[str, Any]) -> ExtractResult:
+        # Wave 4 (4.12): return requested fields as unmatched unless the recording supplies them.
         snap = self._current_snapshot()
-        return ExtractResult(url=self._url, title=snap.title, data={"elements": len(snap.elements)}, unmatched_fields=[])
+        properties = schema.get("properties") if isinstance(schema, dict) else None
+        data: dict[str, Any] = {}
+        unmatched: list[str] = []
+        if isinstance(properties, dict):
+            for prop in properties:
+                if prop in self._extracted_data:
+                    data[prop] = self._extracted_data[prop]
+                else:
+                    data[prop] = None
+                    unmatched.append(prop)
+        return ExtractResult(url=self._url, title=snap.title, data=data, unmatched_fields=unmatched)
 
     async def request_removal(self, targets: list[RemovalTarget | dict[str, Any]]) -> RemovalGateResult:
         parsed = [t if isinstance(t, RemovalTarget) else RemovalTarget.model_validate(t) for t in targets]

@@ -84,9 +84,64 @@ interface ConnectModalState {
   error: string | null;
 }
 
+const DEFAULT_PLATFORM_ACCOUNTS: PlatformAccount[] = [
+  {
+    id: null,
+    platform: 'x',
+    display_name: 'X',
+    handle: null,
+    expiry: null,
+    status: 'not_connected',
+    daily_action_count: 0,
+    daily_action_limit: 30,
+    required_cookies: ['auth_token', 'ct0', 'twid'],
+    domain_allowlist: ['.x.com', 'x.com', '.twitter.com', 'twitter.com'],
+    last_error: null,
+  },
+  {
+    id: null,
+    platform: 'instagram',
+    display_name: 'Instagram',
+    handle: null,
+    expiry: null,
+    status: 'not_connected',
+    daily_action_count: 0,
+    daily_action_limit: 30,
+    required_cookies: ['sessionid', 'csrftoken', 'ds_user_id'],
+    domain_allowlist: ['.instagram.com', 'instagram.com'],
+    last_error: null,
+  },
+  {
+    id: null,
+    platform: 'facebook',
+    display_name: 'Facebook',
+    handle: null,
+    expiry: null,
+    status: 'not_connected',
+    daily_action_count: 0,
+    daily_action_limit: 30,
+    required_cookies: ['c_user', 'xs', 'datr'],
+    domain_allowlist: ['.facebook.com', 'facebook.com'],
+    last_error: null,
+  },
+  {
+    id: null,
+    platform: 'reddit',
+    display_name: 'Reddit',
+    handle: null,
+    expiry: null,
+    status: 'not_connected',
+    daily_action_count: 0,
+    daily_action_limit: 30,
+    required_cookies: ['reddit_session'],
+    domain_allowlist: ['.reddit.com', 'reddit.com'],
+    last_error: null,
+  },
+];
+
 export function App() {
   const [health, setHealth] = useState<HealthInfo | null>(null);
-  const [accounts, setAccounts] = useState<PlatformAccount[]>([]);
+  const [accounts, setAccounts] = useState<PlatformAccount[]>(DEFAULT_PLATFORM_ACCOUNTS);
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [selectedFramework, setSelectedFramework] = useState<FrameworkName>('adk');
   const [activeRun, setActiveRun] = useState<RunRecord | null>(null);
@@ -102,6 +157,7 @@ export function App() {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [connectModal, setConnectModal] = useState<ConnectModalState | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState<PlatformKey | null>(null);
+  const runTokensRef = useRef<Record<string, string>>({});
 
   const eventSourceRef = useRef<EventSource | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -141,7 +197,16 @@ export function App() {
       if (hRes.ok) setHealth(await hRes.json());
       if (aRes.ok) {
         const data = await aRes.json();
-        setAccounts(data.accounts ?? []);
+        setAccounts(
+          Array.isArray(data.accounts) && data.accounts.length > 0
+            ? data.accounts
+            : DEFAULT_PLATFORM_ACCOUNTS
+        );
+      } else {
+        const bodyText = await aRes.text().catch(() => '');
+        const firstLine = (bodyText.split(/\r?\n/).find((l) => l.trim()) ?? aRes.statusText).trim();
+        setAccounts(DEFAULT_PLATFORM_ACCOUNTS);
+        setUiError(`Failed to load accounts (${aRes.status}): ${firstLine}`);
       }
       if (rRes.ok) {
         const data = await rRes.json();
@@ -306,9 +371,12 @@ export function App() {
     setDecidingId(approvalId);
     setUiError(null);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const token = activeRun ? runTokensRef.current[activeRun.id] : undefined;
+      if (token) headers['X-Run-Approval-Token'] = token;
       const res = await fetch(`/api/approvals/${approvalId}/decision`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ decision }),
       });
       if (!res.ok) {
@@ -363,7 +431,10 @@ export function App() {
         setUiError(errBody.detail ?? `Run refused to start (${res.status})`);
         return;
       }
-      const run: RunRecord = await res.json();
+      const run: RunRecord & { approval_token?: string } = await res.json();
+      if (run.approval_token) {
+        runTokensRef.current[run.id] = run.approval_token;
+      }
       setActiveRun(run);
       setNowMs(Date.now());
       setObjective('');

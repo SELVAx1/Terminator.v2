@@ -155,3 +155,28 @@ async def test_item3_verifier_proves_removed_still_visible_and_unknown_without_1
         )
         assert res_zero[0].verdict == "unknown"
         assert res_zero[0].verified_by == "verifier"
+
+
+@pytest.mark.asyncio
+async def test_item3_verifier_returns_unknown_on_fixture_profile_page(
+    tmp_path, local_fixture_url: str
+) -> None:
+    """Wave 6 (6.4): fixture test_page.html lacks data-post-count/data-post-anchor, so verifier MUST say unknown."""
+    from backend.agents.verifier import verify_targets
+
+    gone_page = tmp_path / "post_gone_fixture.html"
+    gone_page.write_text("<html><body><h1>Page not found</h1><p>This post was deleted</p></body></html>", encoding="utf-8")
+
+    repo = MemoryRunRepository()
+    run = repo.create_run(RunRecord(framework="adk", model_version="test", objective="verify-fixture"))
+
+    async with BrowserSession(headless=True) as session:
+        res = await verify_targets(
+            session=session,
+            repo=repo,
+            run_id=run.id,
+            targets=[{"url": gone_page.as_uri(), "platform": "demo", "profile_url": local_fixture_url}],
+        )
+    assert res[0].verdict == "unknown"
+    assert res[0].verified_by == "verifier"
+    assert "data-post-count" in (res[0].evidence or "")

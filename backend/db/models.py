@@ -111,5 +111,5 @@ class ResultRecord(BaseModel):
     platform: str
     verdict: ResultVerdict
     evidence: str | None = None
-    verified_by: Literal["verifier", "approval_gate"] = "verifier"
+    verified_by: Literal["verifier", "approval_gate", "replay"] = "verifier"
     verified_at: datetime = Field(default_factory=utc_now)

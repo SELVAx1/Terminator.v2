@@ -89,7 +89,11 @@ async def _verify_single_target(
     anchor_count = int(profile_info.get("anchorCount") or 0)
 
     if stated is None:
-        return "unknown", "Profile stated post count is unreadable; cannot prove absence."
+        return (
+            "unknown",
+            "Profile stated post count is unreadable (no [data-post-count] fixture marker; "
+            "no real-platform verifier adapter implemented yet); cannot prove absence.",
+        )
     if stated == 0:
         return "unknown", "Profile stated post count is zero; cannot prove absence."
     if anchor_count != stated:

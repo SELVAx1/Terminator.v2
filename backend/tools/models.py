@@ -96,6 +96,10 @@ class RemovalTarget(BaseModel):
     url: str = Field(..., min_length=1, description="Exact URL of the item to remove")
     platform: str = Field(..., min_length=1, description="Platform identifier")
     description: str = Field(..., min_length=1, description="Human-readable description or content preview")
+    profile_url: str | None = Field(
+        default=None,
+        description="Optional profile URL containing stated post count and post anchors for absence verification",
+    )
 
 
 class RemovalGateResult(BaseModel):

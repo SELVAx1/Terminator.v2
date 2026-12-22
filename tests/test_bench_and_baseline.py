@@ -58,3 +58,37 @@ def test_record_schema_wasted_calls_and_mode_grouped_report() -> None:
     assert "Latency p50/p95 ms" in md
     assert "Live mode note" in md
     assert "n=1 pass/case" in md
+
+
+def test_report_latency_and_cold_start_appear_only_in_replay_mode() -> None:
+    """Wave 6 (6.5): assert timing columns are strictly absent from live mode output."""
+    now = datetime.now(timezone.utc)
+    replay_rec = build_record_from_run(
+        run_id="rr1",
+        mode="replay",
+        framework="baseline",
+        model_id="deterministic-baseline-v1",
+        temperature=0.0,
+        case_id="happy_path",
+        repeat=1,
+        objective="obj",
+        started_at=now,
+        finished_at=now,
+        wall_ms=50,
+        cold_start_ms=5,
+        steps=[RunStepRecord(run_id="rr1", step_index=1, tool="goto", args={"url": "http://x"}, outcome="ok", latency_ms=12)],
+        results=[ResultRecord(run_id="rr1", target_url="http://x", platform="demo", verdict="removed", evidence="ok", verified_by="replay")],
+        status="completed",
+        model_calls=0,
+        tokens_in=0,
+        tokens_out=0,
+        expected_outcome="removed",
+    )
+    live_rec = replay_rec.model_copy(update={"run_id": "rl1", "mode": "live", "framework": "adk", "model_id": "gemini-3.5-flash-lite"})
+    md = generate_markdown_report([replay_rec, live_rec])
+    replay_section, live_section = md.split("## Mode: `live`", 1)
+    assert "Latency p50/p95 ms" in replay_section
+    assert "Cold start med ms" in replay_section
+    assert "Latency p50/p95 ms" not in live_section
+    assert "Cold start med ms" not in live_section
+    assert "Wall ms" not in live_section

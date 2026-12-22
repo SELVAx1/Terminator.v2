@@ -137,6 +137,8 @@ class InternalRefEntry:
     url: str
     snapshot_hash: str
     in_dialog: bool = False
+    parent_path: str = ""
+    subtree_hash: str = ""
 
 
 @dataclass
@@ -145,6 +147,7 @@ class ObserveSnapshot:
 
     result: ObserveResult
     entries_by_ref: dict[str, InternalRefEntry]
+    dialog_refs: frozenset[str] = frozenset()
 
 
 def _ax_value(node: dict[str, Any], field: str) -> Any:
@@ -231,7 +234,7 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
     if not roots and ax_nodes:
         roots = [str(ax_nodes[0].get("nodeId", ""))]
 
-    raw_items: list[tuple[str, str, str, dict[str, Any], int, int | None, bool]] = []
+    raw_items: list[tuple[str, str, str, dict[str, Any], int, int | None, bool, str]] = []
     sibling_counts: dict[tuple[str, str, str], int] = {}
 
     def walk(
@@ -283,7 +286,7 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
             occ = sibling_counts.get(key, 0)
             sibling_counts[key] = occ + 1
             ref = _stable_ref(parent_path, "text", name, occ)
-            raw_items.append((ref, "text", name, {}, depth, node.get("backendDOMNodeId"), in_dialog))
+            raw_items.append((ref, "text", name, {}, depth, node.get("backendDOMNodeId"), in_dialog, parent_path))
             return
 
         # Interactive elements: ALWAYS keep (even with empty name, for icon-only controls!).
@@ -293,7 +296,7 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
             occ = sibling_counts.get(key, 0)
             sibling_counts[key] = occ + 1
             ref = _stable_ref(parent_path, role_lower, name, occ)
-            raw_items.append((ref, role_lower, name, state, depth, node.get("backendDOMNodeId"), in_dialog))
+            raw_items.append((ref, role_lower, name, state, depth, node.get("backendDOMNodeId"), in_dialog, parent_path))
 
             # Recurse into children only for composite interactive widgets like combobox/listbox
             # so options remain observable; skip redundant StaticText inside simple buttons/links.
@@ -323,7 +326,7 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
 
             insert_at = len(raw_items)
             # Placeholder to preserve pre-order; removed if landmark turns out completely empty.
-            raw_items.append((ref, role_lower, name, state, depth, node.get("backendDOMNodeId"), child_in_dialog))
+            raw_items.append((ref, role_lower, name, state, depth, node.get("backendDOMNodeId"), child_in_dialog, parent_path))
             child_start = len(raw_items)
 
             next_path = f"{parent_path}/{ref}"
@@ -351,7 +354,7 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
             occ = sibling_counts.get(key, 0)
             sibling_counts[key] = occ + 1
             ref = _stable_ref(parent_path, role_lower, name, occ)
-            raw_items.append((ref, role_lower, name, state, depth, node.get("backendDOMNodeId"), in_dialog))
+            raw_items.append((ref, role_lower, name, state, depth, node.get("backendDOMNodeId"), in_dialog, parent_path))
             if role_lower not in ("img", "image"):
                 next_path = f"{parent_path}/{ref}"
                 for cid in child_ids:
@@ -366,12 +369,29 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
     snap_hash = _snapshot_hash(
         url,
         title,
-        [(r, role, name, state, bid) for r, role, name, state, _, bid, _ in raw_items],
+        [(r, role, name, state, bid) for r, role, name, state, _, bid, _, _ in raw_items],
     )
+
+    # Wave 5 (5.4): compute scoped subtree hash per kept element (element + kept descendants only).
+    subtree_hashes: dict[str, str] = {}
+    for i, (ref, role, name, state, depth, bid, _in_dlg, _ppath) in enumerate(raw_items):
+        h = hashlib.sha256()
+        state_items = ",".join(f"{k}={state[k]!r}" for k in sorted(state))
+        h.update(f"{ref}|{role}|{name}|{state_items}|{bid}\n".encode("utf-8"))
+        for j in range(i + 1, len(raw_items)):
+            c_ref, c_role, c_name, c_state, c_depth, c_bid, _c_dlg, _c_ppath = raw_items[j]
+            if c_depth <= depth:
+                break
+            c_state_items = ",".join(f"{k}={c_state[k]!r}" for k in sorted(c_state))
+            h.update(f"{c_depth - depth}:{c_ref}|{c_role}|{c_name}|{c_state_items}|{c_bid}\n".encode("utf-8"))
+        subtree_hashes[ref] = h.hexdigest()[:16]
 
     elements: list[ElementNode] = []
     entries_by_ref: dict[str, InternalRefEntry] = {}
-    for idx, (ref, role, name, state, depth, backend_id, in_dlg) in enumerate(raw_items, start=1):
+    dialog_refs: set[str] = set()
+    for idx, (ref, role, name, state, depth, backend_id, in_dlg, ppath) in enumerate(raw_items, start=1):
+        if role in ("dialog", "alertdialog"):
+            dialog_refs.add(ref)
         elements.append(
             ElementNode(
                 index=idx,
@@ -392,6 +412,8 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
             url=url,
             snapshot_hash=snap_hash,
             in_dialog=in_dlg,
+            parent_path=ppath,
+            subtree_hash=subtree_hashes[ref],
         )
 
     lines = [
@@ -412,6 +434,7 @@ def build_observe_snapshot(ax_nodes: list[dict[str, Any]], *, url: str, title: s
             formatted="\n".join(lines),
         ),
         entries_by_ref=entries_by_ref,
+        dialog_refs=frozenset(dialog_refs),
     )
 
 
@@ -464,13 +487,16 @@ def verify_ref_against_snapshot(
             reasons.append(f"name_changed ({prev_entry.name!r} -> {curr_entry.name!r})")
         if curr_entry.state != prev_entry.state:
             reasons.append(f"state_changed ({prev_entry.state!r} -> {curr_entry.state!r})")
-        if curr_entry.index != prev_entry.index:
-            reasons.append(f"slot_shifted (index {prev_entry.index} -> {curr_entry.index})")
+        if curr_entry.parent_path != prev_entry.parent_path:
+            reasons.append(f"path_changed ({prev_entry.parent_path!r} -> {curr_entry.parent_path!r})")
+        if curr_entry.subtree_hash != prev_entry.subtree_hash:
+            reasons.append(f"subtree_changed ({prev_entry.subtree_hash} -> {curr_entry.subtree_hash})")
 
-    if current_snapshot.result.snapshot_hash != prev_entry.snapshot_hash:
-        reasons.append(
-            f"tree_changed ({prev_entry.snapshot_hash} -> {current_snapshot.result.snapshot_hash})"
-        )
+    # Wave 5 (5.4): unrelated feed churn elsewhere on the page must NOT block clicks,
+    # but a newly appearing dialog/alertdialog still intercepts interaction.
+    new_dialogs = current_snapshot.dialog_refs - previous_snapshot.dialog_refs
+    if new_dialogs and not (curr_entry and curr_entry.in_dialog):
+        reasons.append(f"unexpected_dialog ({', '.join(sorted(new_dialogs))})")
 
     if reasons:
         raise StaleRefError(

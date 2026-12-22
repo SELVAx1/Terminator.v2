@@ -62,14 +62,18 @@ def build_agent_framework_tools(tools: InstrumentedToolSurface) -> list[Any]:
 
     @tool(name="screenshot", description=TOOL_DESCRIPTIONS["screenshot"])
     async def screenshot() -> dict[str, Any]:
+        from agent_framework import Content
+
         shot = await tools.screenshot()
+        png_bytes = base64.b64decode(shot.data_base64)
+        # Wave 4 (4.6): same multimodal image modality as ADK arm.
         return {
             "url": shot.url,
             "mime_type": shot.mime_type,
             "width": shot.width,
             "height": shot.height,
             "byte_length": shot.byte_length,
-            "data_base64": shot.data_base64,
+            "image_part": Content.from_data(data=png_bytes, media_type=shot.mime_type),
         }
 
     @tool(name="extract", description=TOOL_DESCRIPTIONS["extract"])
@@ -136,11 +140,12 @@ class AgentFrameworkRunner(AgentRunner):
             await emit_message(text)
 
         usage = getattr(response, "usage_details", None) or {}
-        tokens_in = int(usage.get("input_token_count", 0) or 0)
-        tokens_out = int(usage.get("output_token_count", 0) or 0)
+        tokens_in = int(usage.get("input_token_count", 0)) if "input_token_count" in usage else None
+        tokens_out = int(usage.get("output_token_count", 0)) if "output_token_count" in usage else None
         sdk_response_id = getattr(response, "response_id", None)
-        # Approximate model call count from tool rounds + final response if SDK doesn't expose it.
-        model_calls = max(1, tools.step_count + 1)
+        # Wave 4 (4.7): never fabricate model_calls; report None (unavailable) when SDK omits it.
+        raw_calls = usage.get("model_calls") if isinstance(usage, dict) else None
+        model_calls = int(raw_calls) if isinstance(raw_calls, int) else None
 
         return AgentRunResult(
             summary=text or "Agent Framework run completed.",

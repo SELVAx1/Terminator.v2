@@ -40,16 +40,29 @@ class LiveApprovalGate(ApprovalGate):
         self._ttl_seconds = ttl_seconds
         self._waiters: dict[str, asyncio.Future[ApprovalDecision]] = {}
         self._approved_urls: set[str] = set()
+        self._approved_items: set[tuple[str, str | None]] = set()
         self._consumed_urls: set[str] = set()
         self._url_states: dict[str, ApprovalTargetState] = {}
         self._verification_evidence: dict[str, str] = {}
+        self._granted_count: int = 0
+        self._reserved_by_url: set[str] = set()
+
+    @property
+    def granted_count(self) -> int:
+        """Wave 2 (2.2): count of approved targets recorded at grant time, surviving consumption."""
+        return self._granted_count
 
     @property
     def approved_urls(self) -> frozenset[str]:
         return frozenset(self._approved_urls)
 
+    def armed_urls(self) -> frozenset[str]:
+        return frozenset(
+            u for u in self._approved_urls if self._url_states.get(u) == "armed" and u not in self._consumed_urls
+        )
+
     def is_url_approved(self, url: str) -> bool:
-        """True while the approval for `url` has NOT yet been consumed by verified removal."""
+        """True while the approval for `url` has NOT yet been consumed or dropped."""
         return url in self._approved_urls and url not in self._consumed_urls
 
     def is_url_consumed(self, url: str) -> bool:
@@ -88,20 +101,22 @@ class LiveApprovalGate(ApprovalGate):
         self._url_states[url] = "acted"
         self._consumed_urls.add(url)
         self._approved_urls.discard(url)
+        self._approved_items = {item for item in self._approved_items if item[0] != url}
 
     def record_verification(self, url: str, *, verdict: str, evidence: str) -> None:
-        """Item 1/2 separation:
-        - Confirm click moved state armed -> acted (WITHOUT consuming).
-        - Verification 'removed' CONSUMES the approval (is_url_approved -> False, is_url_consumed -> True).
-        - Any verification failure ('still_visible', 'unknown', 'failed') returns state acted -> armed
-          (NOT unarmed, NOT consumed) and records observed evidence.
-        """
+        """Wave 1 (1.5): bind approvals to (url, item identity) and drop the URL on ANY non-removed verdict."""
         self._verification_evidence[url] = evidence
         if verdict == "removed":
             self.consume_approved_url(url)
+            self._reserved_by_url.discard(url)
         else:
-            if url in self._approved_urls and url not in self._consumed_urls:
-                self._url_states[url] = "armed"
+            # Drop the URL from active approval scope so it CANNOT be reused on other items!
+            self._approved_urls.discard(url)
+            self._approved_items = {item for item in self._approved_items if item[0] != url}
+            self._url_states.pop(url, None)
+            if self._account_id and url in self._reserved_by_url:
+                self._repo.release_daily_actions(self._account_id, 1)
+                self._reserved_by_url.discard(url)
 
     async def request_removal(self, targets: list[RemovalTarget]) -> RemovalGateResult:
         if not targets:
@@ -115,24 +130,23 @@ class LiveApprovalGate(ApprovalGate):
                 f"{', '.join(already_scoped)}"
             )
 
-        # Item 5: Enforce daily action limit BEFORE minting any approval row.
+        # Wave 2 (2.3): Reserve daily action limit ATOMICALLY before minting any approval row.
+        reserved = False
         if self._account_id:
-            acc = self._repo.get_account_by_id(self._account_id)
-            if acc is not None:
-                today = utc_now().date().isoformat()
-                used_today = acc.daily_action_count if acc.daily_action_date == today else 0
-                if used_today + len(targets) > acc.daily_action_limit:
-                    msg = (
-                        f"Refused: daily action limit reached for {acc.platform} "
-                        f"({used_today}/{acc.daily_action_limit} used today; "
-                        f"requesting {len(targets)} more would exceed the limit)."
-                    )
-                    await self._event_bus.publish(
-                        self._run_id,
-                        "message",
-                        {"role": "error", "text": msg, "timestamp": utc_now().isoformat()},
-                    )
-                    raise ApprovalGateError(msg)
+            if not self._repo.reserve_daily_actions(self._account_id, len(targets)):
+                acc = self._repo.get_account_by_id(self._account_id)
+                limit_info = f"limit={acc.daily_action_limit}" if acc else "daily limit exceeded"
+                msg = (
+                    f"Refused: daily action limit reached ({limit_info}; "
+                    f"requesting {len(targets)} more would exceed the limit)."
+                )
+                await self._event_bus.publish(
+                    self._run_id,
+                    "message",
+                    {"role": "error", "text": msg, "timestamp": utc_now().isoformat()},
+                )
+                raise ApprovalGateError(msg)
+            reserved = True
 
         target_dicts = [t.model_dump() for t in targets]
         now = utc_now()
@@ -158,22 +172,29 @@ class LiveApprovalGate(ApprovalGate):
         try:
             decision = await asyncio.wait_for(future, timeout=self._ttl_seconds)
         except asyncio.TimeoutError:
-            # Mark expired atomically so it can never be approved late.
-            try:
-                expired = self._repo.consume_approval_atomically(approval.id, "expired")
-                await self._event_bus.publish(
-                    self._run_id, "approval_decided", expired.model_dump(mode="json")
+            # Wave 2 (2.4): re-read DB approval row before concluding it expired,
+            # preventing a race where resolve() persisted the decision just as wait_for timed out.
+            latest = self._repo.get_approval(approval.id)
+            if latest is not None and latest.decision in ("approved", "rejected"):
+                decision = latest.decision
+            else:
+                if reserved and self._account_id:
+                    self._repo.release_daily_actions(self._account_id, len(targets))
+                try:
+                    expired = self._repo.consume_approval_atomically(approval.id, "expired")
+                    await self._event_bus.publish(
+                        self._run_id, "approval_decided", expired.model_dump(mode="json")
+                    )
+                except RuntimeError:
+                    pass
+                resumed = self._repo.update_run_status(self._run_id, "running")
+                await self._event_bus.publish(self._run_id, "run_status", resumed.model_dump(mode="json"))
+                return RemovalGateResult(
+                    status="failed",
+                    approval_id=approval.id,
+                    targets=targets,
+                    message="approval expired before the user responded",
                 )
-            except RuntimeError:
-                pass
-            resumed = self._repo.update_run_status(self._run_id, "running")
-            await self._event_bus.publish(self._run_id, "run_status", resumed.model_dump(mode="json"))
-            return RemovalGateResult(
-                status="failed",
-                approval_id=approval.id,
-                targets=targets,
-                message="approval expired before the user responded",
-            )
         finally:
             self._waiters.pop(approval.id, None)
 
@@ -181,6 +202,8 @@ class LiveApprovalGate(ApprovalGate):
         await self._event_bus.publish(self._run_id, "run_status", resumed.model_dump(mode="json"))
 
         if decision == "rejected":
+            if reserved and self._account_id:
+                self._repo.release_daily_actions(self._account_id, len(targets))
             for t in targets:
                 self._repo.record_result(
                     ResultRecord(
@@ -201,9 +224,14 @@ class LiveApprovalGate(ApprovalGate):
             )
 
         if decision == "approved":
+            # Wave 2 (2.2): count granted targets at grant time so consumption cannot erase them.
+            self._granted_count += len(targets)
             for t in targets:
                 self._approved_urls.add(t.url)
+                self._approved_items.add((t.url, t.description))
                 self._url_states[t.url] = "unarmed"
+                if reserved:
+                    self._reserved_by_url.add(t.url)
             approved_list = ", ".join(t.url for t in targets)
             return RemovalGateResult(
                 status="approved",

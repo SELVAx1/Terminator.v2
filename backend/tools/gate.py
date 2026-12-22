@@ -35,14 +35,22 @@ class ApprovalGate(ABC):
         """Return per-target state ('unarmed' | 'armed' | 'acted') or None if unapproved."""
         return "unarmed" if self.is_url_approved(url) else None
 
+    def armed_urls(self) -> frozenset[str]:
+        """Return approved URLs currently in the 'armed' state."""
+        return frozenset()
+
     def arm_approved_url(self, url: str) -> None:
         """Transition `url` from unarmed -> armed without consuming the approval."""
         if not self.is_url_approved(url):
             raise ApprovalGateError(f"URL is not approved for arming: {url}")
 
     def mark_url_acted(self, url: str) -> None:
-        """Transition `url` to acted and consume its approval at commit dispatch."""
-        self.consume_approved_url(url)
+        """Pure state transition marking an approved `url` as acted.
+
+        Consumption happens separately only after verification returns 'removed'.
+        """
+        if not self.is_url_approved(url):
+            raise ApprovalGateError(f"URL is not approved for marking acted: {url}")
 
     def consume_approved_url(self, url: str) -> None:
         """Consume the approval covering `url` after a successful destructive click."""

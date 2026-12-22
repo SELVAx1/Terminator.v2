@@ -19,12 +19,49 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import re
 import time
 from typing import Any, Literal
 
-_DESTRUCTIVE_NAME_RE = re.compile(r"\b(delete|remove|discard|confirm delete)\b", re.IGNORECASE)
-_CANCEL_NAME_RE = re.compile(r"\b(cancel|close|dismiss|keep|no|back)\b", re.IGNORECASE)
+from backend.tools.gating import (
+    ACTIVATION_KEYS as _ACTIVATION_KEYS,
+    CANCEL_NAME_RE as _CANCEL_NAME_RE,
+    DESTRUCTIVE_NAME_RE as _DESTRUCTIVE_NAME_RE,
+    check_gate_default_deny,
+)
+
+# Walk up from a DOM node to find the owning item permalink (never trusting page URL alone).
+_OWNING_ITEM_URL_JS = """function(fallbackUrl) {
+    const item = this.closest && this.closest('article, [role="article"], li, [role="listitem"], tr');
+    if (item) {
+        const attrUrl = item.getAttribute('data-item-url');
+        if (attrUrl) return attrUrl;
+        const anchor = item.querySelector('a[data-post-anchor][href], a[href]');
+        if (anchor && anchor.href) return anchor.href;
+    }
+    if (this.tagName && this.tagName.toLowerCase() === 'a' && this.href) {
+        return this.href;
+    }
+    return fallbackUrl;
+}"""
+
+_ACTIVE_ELEMENT_INFO_JS = """(fallbackUrl) => {
+    const el = document.activeElement;
+    if (!el || el === document.body || el === document.documentElement) {
+        return { role: 'body', name: '', in_dialog: false, owner_url: fallbackUrl };
+    }
+    const role = (el.getAttribute('role') || el.tagName || '').toLowerCase();
+    const name = (el.getAttribute('aria-label') || el.innerText || el.textContent || '').trim();
+    const inDialog = Boolean(el.closest && el.closest('[role="dialog"], [role="alertdialog"]'));
+    let ownerUrl = fallbackUrl;
+    const item = el.closest && el.closest('article, [role="article"], li, [role="listitem"], tr');
+    if (item) {
+        const attrUrl = item.getAttribute('data-item-url');
+        const anchor = item.querySelector('a[data-post-anchor][href], a[href]');
+        if (attrUrl) ownerUrl = attrUrl;
+        else if (anchor && anchor.href) ownerUrl = anchor.href;
+    }
+    return { role, name, in_dialog: inDialog, owner_url: ownerUrl };
+}"""
 
 from backend.tools.browser import BrowserSession
 from backend.tools.gate import ApprovalGate, UnconfiguredApprovalGate
@@ -271,9 +308,43 @@ class UniversalToolSurface:
         self._last_snapshot = snapshot
         return snapshot.result
 
+    async def _resolve_owner_url(self, backend_node_id: int, fallback_url: str) -> str:
+        try:
+            owner = await self._session.call_on_backend_node(
+                backend_node_id, _OWNING_ITEM_URL_JS, [fallback_url]
+            )
+            if isinstance(owner, str) and owner:
+                return owner
+        except Exception:
+            pass
+        return fallback_url
+
+    def _check_gate_default_deny(
+        self,
+        *,
+        action: str,
+        ref: str | None,
+        role: str,
+        name: str,
+        in_dialog: bool,
+        owner_url: str,
+        page_url: str,
+    ) -> str:
+        """Wave 1 (1.1, 1.2, 1.3): default-deny keyed to owning item permalink URL."""
+        return check_gate_default_deny(
+            self._approval_gate,
+            action=action,
+            ref=ref,
+            role=role,
+            name=name,
+            in_dialog=in_dialog,
+            owner_url=owner_url,
+            page_url=page_url,
+        )
+
     # 3. click(ref)
     async def click(self, ref: str) -> ActionResult:
-        """Click the element identified by `ref`, failing loudly if the DOM changed since observe()."""
+        """Click the element identified by `ref`, enforcing default-deny item-scoped approval."""
         current = await self._capture_snapshot()
         entry = verify_ref_against_snapshot(ref, self._last_snapshot, current)
 
@@ -286,26 +357,19 @@ class UniversalToolSurface:
                 f"Cannot click ref '{ref}': element has no resolvable DOM node."
             )
 
-        # Pass 2 #1 & #2: Gating is by NAME ONLY — ordinary dialogs (cookie banners, overlays)
-        # are never blocked by themselves. Per-target state machine: unarmed -> armed -> acted.
-        # - Name-matched click NOT in a dialog: unarmed -> armed (does NOT consume approval).
-        # - Click inside a dialog while armed (or name-matched inside dialog): armed -> acted
-        #   and CONSUMES AT DISPATCH (never on post-hoc verification).
-        name_matches_destructive = bool(_DESTRUCTIVE_NAME_RE.search(entry.name or ""))
         current_url = current.result.url
-        target_state = self._approval_gate.approval_state(current_url)
-
-        if name_matches_destructive and target_state in (None, "acted"):
-            reason = (
-                "approval for this URL was already acted/consumed"
-                if target_state == "acted"
-                else "URL is not in the approved set"
-            )
-            raise ToolError(
-                f"Approval gate blocked click on ref '{ref}' ({entry.role} {entry.name!r}) "
-                f"at {current_url}: target name {entry.name!r} matches destructive vocabulary and {reason}. "
-                "Call request_removal(targets) first."
-            )
+        owner_url = await self._resolve_owner_url(entry.backend_dom_node_id, current_url)
+        target_key = self._check_gate_default_deny(
+            action="click",
+            ref=ref,
+            role=entry.role,
+            name=entry.name,
+            in_dialog=entry.in_dialog,
+            owner_url=owner_url,
+            page_url=current_url,
+        )
+        target_state = self._approval_gate.approval_state(target_key)
+        name_matches_destructive = bool(_DESTRUCTIVE_NAME_RE.search(entry.name or ""))
 
         is_dialog_commit = (
             entry.in_dialog
@@ -314,15 +378,10 @@ class UniversalToolSurface:
         )
         is_menu_arm = name_matches_destructive and not entry.in_dialog
 
-        # Separation of state vs consumption:
-        # - Menu click (not in dialog): state unarmed -> armed (not consumed).
-        # - Confirm click (in dialog while armed): state armed -> acted (NOT consumed yet).
-        # - Consumption happens ONLY when post-action verification returns verdict == 'removed'
-        #   via LiveApprovalGate.record_verification(...). On failure, state returns acted -> armed.
         if is_dialog_commit and target_state in ("unarmed", "armed"):
-            self._approval_gate.mark_url_acted(current_url)
+            self._approval_gate.mark_url_acted(target_key)
         elif is_menu_arm and target_state == "unarmed":
-            self._approval_gate.arm_approved_url(current_url)
+            self._approval_gate.arm_approved_url(target_key)
 
         await self._session.call_on_backend_node(
             entry.backend_dom_node_id,
@@ -342,7 +401,7 @@ class UniversalToolSurface:
             ok=True,
             action="click",
             url=self._session.page.url,
-            details={"ref": ref, "role": entry.role, "name": entry.name},
+            details={"ref": ref, "role": entry.role, "name": entry.name, "item_url": target_key},
         )
 
     # 4. type(ref, text)
@@ -362,6 +421,22 @@ class UniversalToolSurface:
         if entry.backend_dom_node_id is None:
             raise ToolError(
                 f"Cannot type into ref '{ref}': element has no resolvable DOM node."
+            )
+
+        # Wave 1 (1.2): refuse focusing destructive/button/menuitem controls without live approval.
+        if entry.role in ("button", "menuitem", "menuitemcheckbox", "menuitemradio") or _DESTRUCTIVE_NAME_RE.search(
+            entry.name or ""
+        ):
+            current_url = current.result.url
+            owner_url = await self._resolve_owner_url(entry.backend_dom_node_id, current_url)
+            self._check_gate_default_deny(
+                action="type",
+                ref=ref,
+                role=entry.role,
+                name=entry.name,
+                in_dialog=entry.in_dialog,
+                owner_url=owner_url,
+                page_url=current_url,
             )
 
         await self._session.call_on_backend_node(
@@ -396,9 +471,24 @@ class UniversalToolSurface:
 
     # 5. press(key)
     async def press(self, key: str) -> ActionResult:
-        """Press a keyboard key (e.g., Enter, Escape, Tab, ArrowDown)."""
+        """Press a keyboard key; activation keys (Enter/Space) enforce the same approval gate."""
         if not key or not isinstance(key, str):
             raise ToolError("press(key) requires a non-empty key name.")
+        if key.strip().lower() in _ACTIVATION_KEYS:
+            page_url = self._session.page.url
+            active = await self._session.page.evaluate(_ACTIVE_ELEMENT_INFO_JS, page_url)
+            role = str(active.get("role") or "").lower()
+            name = str(active.get("name") or "")
+            if role in ("button", "menuitem", "a", "link") or _DESTRUCTIVE_NAME_RE.search(name):
+                self._check_gate_default_deny(
+                    action=f"press({key})",
+                    ref=None,
+                    role=role,
+                    name=name,
+                    in_dialog=bool(active.get("in_dialog")),
+                    owner_url=str(active.get("owner_url") or page_url),
+                    page_url=page_url,
+                )
         await self._session.page.keyboard.press(key)
         self._last_snapshot = None
         return ActionResult(

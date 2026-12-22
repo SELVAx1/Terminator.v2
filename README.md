@@ -150,14 +150,18 @@ Live latency includes network jitter, CDN load, and third-party platform throttl
 ## Exact commands
 
 ```powershell
-# Unit & integration tests (all 35 tests; skips only 2 UI tests if frontend/dist is absent)
+# Unit & integration tests (ADK & Agent Framework SDK tests fail, never skip, if absent;
+# only the 2 built-UI tests skip when frontend/dist is missing)
 .\.venv\Scripts\python.exe -m pytest -v
 
-# Record real observe() snapshots from fixtures/test_page.html into bench/recordings/
+# Record real observe() snapshots + screenshots from fixtures/test_page.html into bench/recordings/
 .\.venv\Scripts\python.exe scripts/run_benchmark.py --record
 
 # Run sequential three-arm replay benchmark (3 repeats, fixed case order, idempotent)
 .\.venv\Scripts\python.exe scripts/run_benchmark.py --mode replay --repeats 3
+
+# Run sequential live benchmark against the local fixture browser
+.\.venv\Scripts\python.exe scripts/run_benchmark.py --mode live --repeats 1
 
 # Emit Markdown comparison table + raw JSON rows grouped strictly by mode
 .\.venv\Scripts\python.exe -m backend.bench.report
@@ -171,4 +175,4 @@ Live latency includes network jitter, CDN load, and third-party platform throttl
 - **Free-tier Gemini quota:** `gemini-3.5-flash-lite` enforces `15 RPM` (`GenerateRequestsPerMinutePerProjectPerModel-FreeTier`) and experiences occasional `503 UNAVAILABLE` high-demand spikes. Back-to-back multi-step agent runs trigger `429 RESOURCE_EXHAUSTED`, recorded transparently as failures.
 - **`n=1` on live:** live runs are a single pass per arm and are reported as such.
 - **Replay fidelity:** recorded snapshots capture exact accessibility trees and deterministic fault injection (`stale_ref_after_observe`, `target_already_gone`, `approval_denied`, `partial_grid_unknown`), but cannot simulate arbitrary live JS hydration races.
-- **`unknown` is a valid verdict:** absence is proven **only** when the permalink redirects/404s, the profile's stated post count is readable and non-zero, rendered post anchors equal that count, and the target is absent. Partial grids, unreadable counts, and zero counts produce `unknown` rather than a false `removed`.
+- **`unknown` is a valid verdict:** absence is proven **only** when the permalink redirects/404s, the profile's stated post count is readable and non-zero, rendered post anchors equal that count, and the target is absent. Partial grids, unreadable counts, and zero counts produce `unknown` rather than a false `removed`. Currently the verifier reads `[data-post-count]` and `a[data-post-anchor]` markers that exist only on the test fixture; real social accounts return `unknown` until per-platform adapters are added.
