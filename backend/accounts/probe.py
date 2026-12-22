@@ -6,6 +6,7 @@ scraping arbitrary @mentions from page body text. Returns None when uncertain.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -66,20 +67,32 @@ _EXPLICIT_HANDLE_JS = r"""
 async def run_health_probe(platform: str, storage_state: dict[str, Any]) -> HealthProbeResult:
     """Open the platform home page in a throwaway Playwright context using DEFAULT_BROWSER_CONFIG."""
     spec = get_platform_spec(platform)
+    headless = os.environ.get("TERMINATOR_HEADLESS", "false").lower() in ("1", "true", "yes")
     try:
         async with BrowserSession(
-            headless=True,
+            headless=headless,
             config=DEFAULT_BROWSER_CONFIG,
             storage_state=storage_state,
         ) as session:
             page = session.page
-            await page.goto(spec.home_url, wait_until="domcontentloaded", timeout=20000)
+            resp = await page.goto(spec.home_url, wait_until="domcontentloaded", timeout=20000)
             try:
                 await page.wait_for_load_state("networkidle", timeout=5000)
             except Exception:
                 pass
 
+            status_code = resp.status if resp is not None else None
             final_url = page.url
+            if status_code is not None and status_code >= 400:
+                return HealthProbeResult(
+                    ok=False,
+                    final_url=final_url,
+                    reason=(
+                        f"{spec.display_name} returned HTTP {status_code} on {final_url}. "
+                        "If running headless, set TERMINATOR_HEADLESS=false (default)."
+                    ),
+                )
+
             parsed = urlparse(final_url)
             path_l = parsed.path.lower()
 

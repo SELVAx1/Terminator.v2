@@ -54,7 +54,9 @@ class CreateRunRequest(BaseModel):
     framework: FrameworkName = "adk"
     platform: str | None = None
     step_budget: int = Field(default=40, ge=1, le=200)
-    headless: bool = True
+    headless: bool = Field(
+        default_factory=lambda: os.environ.get("TERMINATOR_HEADLESS", "false").lower() in ("1", "true", "yes")
+    )
 
 
 class ApprovalDecisionRequest(BaseModel):

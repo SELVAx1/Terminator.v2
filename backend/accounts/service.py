@@ -51,6 +51,7 @@ def _account_view_for_platform(
             "expiry": None,
             "status": "not_connected",
             "daily_action_count": 0,
+            "daily_action_limit": 30,
             "required_cookies": list(spec.required_cookies),
             "domain_allowlist": list(spec.domain_allowlist),
             "last_error": None,
