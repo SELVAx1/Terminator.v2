@@ -72,6 +72,34 @@ function formatElapsed(startedAt: string, finishedAt: string | null, nowMs: numb
   return `${m}:${s}`;
 }
 
+function formatMessageTime(ts: string): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+function SeenCheckIcon() {
+  return (
+    <svg
+      className="msg-check"
+      viewBox="0 0 18 18"
+      width="14"
+      height="14"
+      aria-hidden="true"
+    >
+      <circle cx="9" cy="9" r="7.5" fill="rgba(255,255,255,0.22)" />
+      <path
+        d="M5.6 9.3l2.1 2.1 4.7-4.8"
+        fill="none"
+        stroke="#ffffff"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 type TimelineItem =
   | { kind: 'message'; ts: string; seq: number; data: ChatMessage }
   | { kind: 'step'; ts: string; seq: number; data: RunStepRecord }
@@ -709,7 +737,7 @@ export function App() {
         </aside>
 
         {/* CENTRE: Conversation */}
-        <main className="conversation-col">
+        <main className={`conversation-col ${!activeRun && timeline.length === 0 ? 'is-empty' : ''}`}>
           <div className="stream-scroll">
             {uiError && (
               <div className="msg-card error" role="alert">
@@ -727,24 +755,44 @@ export function App() {
 
             {!activeRun && timeline.length === 0 && (
               <div className="empty-state">
-                <h2>Give the agent an objective.</h2>
-                <p>
-                  Connect a session on the left, pick <strong>ADK</strong> or <strong>Agent Framework</strong> above,
-                  and type one sentence below. Every step streams live over SSE. Approval cards stop the run until answered.
-                </p>
+                <h2>What should I clean up?</h2>
               </div>
             )}
 
             {timeline.map((item, i) => {
               if (item.kind === 'message') {
                 const msg = item.data;
+                if (msg.role === 'error') {
+                  return (
+                    <div key={`msg-${msg.timestamp}-${i}`} className="msg-card error" role="alert">
+                      <div className="msg-meta">Error</div>
+                      {msg.text}
+                    </div>
+                  );
+                }
+                const prev = timeline[i - 1];
+                const next = timeline[i + 1];
+                const samePrev = prev?.kind === 'message' && prev.data.role === msg.role;
+                const sameNext = next?.kind === 'message' && next.data.role === msg.role;
+                const isUser = msg.role === 'user';
+                const classes = [
+                  'chat-bubble',
+                  isUser ? 'user' : 'assistant',
+                  samePrev ? 'group-prev' : '',
+                  sameNext ? 'group-next' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ');
+                const timeLabel = formatMessageTime(msg.timestamp);
                 return (
-                  <div
-                    key={`msg-${msg.timestamp}-${i}`}
-                    className={`msg-card ${msg.role === 'user' ? 'user' : msg.role === 'error' ? 'error' : ''}`}
-                  >
-                    <div className="msg-meta">{msg.role}</div>
-                    {msg.text}
+                  <div key={`msg-${msg.timestamp}-${i}`} className={classes}>
+                    <span className="chat-text">{msg.text}</span>
+                    {!sameNext && (
+                      <span className="chat-meta">
+                        {timeLabel && <span>{timeLabel}</span>}
+                        {isUser && <SeenCheckIcon />}
+                      </span>
+                    )}
                   </div>
                 );
               }

@@ -298,7 +298,7 @@ async def test_ui_history_click_loads_past_run_and_header_omits_budget_denominat
 
             await page.locator(".step-line").first.wait_for(timeout=5000)
             assert await page.locator(".step-line").count() == 2
-            assert await page.locator(".msg-card.user", has_text="cleanup old demo posts").count() == 1
+            assert await page.locator(".chat-bubble.user", has_text="cleanup old demo posts").count() == 1
 
             metrics_text = (await page.locator(".header-metrics").text_content()) or ""
             assert "steps 2" in metrics_text
