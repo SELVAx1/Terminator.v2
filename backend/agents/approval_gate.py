@@ -111,11 +111,14 @@ class LiveApprovalGate(ApprovalGate):
             self._reserved_by_url.discard(url)
         else:
             # Drop the URL from active approval scope so it CANNOT be reused on other items!
+            was_acted = self._url_states.get(url) == "acted"
             self._approved_urls.discard(url)
             self._approved_items = {item for item in self._approved_items if item[0] != url}
             self._url_states.pop(url, None)
+            # Only release the reserved daily action slot if no confirm click was dispatched.
             if self._account_id and url in self._reserved_by_url:
-                self._repo.release_daily_actions(self._account_id, 1)
+                if not was_acted:
+                    self._repo.release_daily_actions(self._account_id, 1)
                 self._reserved_by_url.discard(url)
 
     async def request_removal(self, targets: list[RemovalTarget]) -> RemovalGateResult:

@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { PlatformLogo } from './PlatformLogo';
 import type {
   ApprovalRecord,
   ChatMessage,
@@ -599,7 +600,10 @@ export function App() {
               return (
                 <div key={acc.platform} className="session-card">
                   <div className="session-top">
-                    <strong>{acc.display_name}</strong>
+                    <span className="platform-label">
+                      <PlatformLogo platform={acc.platform} size={20} />
+                      <strong>{acc.display_name}</strong>
+                    </span>
                     <span className={statusBadgeClass(acc.status)}>
                       {formatStatusLabel(acc.status)}
                     </span>
@@ -770,7 +774,10 @@ export function App() {
                 return (
                   <div key={`res-${resRec.id}`} className="result-card">
                     <div className="result-top">
-                      <strong>{resRec.platform}</strong>
+                      <span className="platform-label">
+                        <PlatformLogo platform={resRec.platform} size={16} />
+                        <strong>{resRec.platform}</strong>
+                      </span>
                       <span className={statusBadgeClass(resRec.verdict)}>
                         {formatStatusLabel(resRec.verdict)}
                       </span>
@@ -801,7 +808,10 @@ export function App() {
                     {approval.targets.map((t, idx) => (
                       <div key={`${approval.id}-${idx}`} className="approval-target-item">
                         <div className="approval-target-top">
-                          <strong>{t.platform}</strong>
+                          <span className="platform-label">
+                            <PlatformLogo platform={t.platform} size={16} />
+                            <strong>{t.platform}</strong>
+                          </span>
                           <a className="approval-target-url" href={t.url} target="_blank" rel="noreferrer">
                             {t.url}
                           </a>
@@ -899,7 +909,10 @@ export function App() {
         >
           <div className="modal">
             <div className="modal-header">
-              <h2>Connect {connectModal.platform.display_name}</h2>
+              <h2 className="platform-label">
+                <PlatformLogo platform={connectModal.platform.platform} size={22} />
+                Connect {connectModal.platform.display_name}
+              </h2>
               <button type="button" className="btn-ghost" onClick={() => setConnectModal(null)}>
                 Close<kbd>Esc</kbd>
               </button>

@@ -179,6 +179,17 @@ html, body, #root { height: 100%; margin: 0; background: var(--bg); color: var(-
   font-size: 12px;
 }
 
+.platform-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.platform-logo {
+  flex-shrink: 0;
+  display: block;
+}
+
 .session-top {
   display: flex;
   align-items: center;

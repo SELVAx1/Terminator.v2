@@ -14,6 +14,7 @@ Every row written records verified_by='verifier' so provenance is explicit.
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlparse
 
 from backend.agents.approval_gate import LiveApprovalGate
 from backend.agents.events import RunEventBus
@@ -48,11 +49,38 @@ _PROFILE_CHECK_JS = r"""
 """
 
 
+def _is_non_item_profile_url(target_url: str, profile_url: str | None) -> bool:
+    """Return True when target_url is a profile/root/listing page rather than a post permalink."""
+    if profile_url and target_url.rstrip("/") == profile_url.rstrip("/"):
+        return True
+    parsed = urlparse(target_url)
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = parsed.netloc.lower().removeprefix("www.")
+    parts = [p for p in parsed.path.split("/") if p]
+    if not parts:
+        return True
+    if host in ("x.com", "twitter.com", "mobile.twitter.com"):
+        return "status" not in parts
+    if host == "instagram.com":
+        return not any(seg in parts for seg in ("p", "reel", "reels", "tv"))
+    if host == "reddit.com":
+        return "comments" not in parts
+    return False
+
+
 async def _verify_single_target(
     session: BrowserSession,
     target_url: str,
     profile_url: str | None,
 ) -> tuple[str, str]:
+    if _is_non_item_profile_url(target_url, profile_url):
+        return (
+            "unknown",
+            f"Target URL {target_url} is a profile or listing page rather than an individual post permalink; "
+            "HTTP 200 cannot prove whether the post is still visible.",
+        )
+
     page = session.page
     try:
         resp = await page.goto(target_url, wait_until="domcontentloaded", timeout=15000)

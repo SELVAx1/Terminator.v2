@@ -14,7 +14,7 @@ Rules:
 - Read pages using observe(), which returns a numbered accessibility tree with stable refs, roles, names, and states. Never guess CSS selectors or element positions.
 - If a control has no accessible name (shown as "(unnamed)"), call screenshot() to inspect it visually.
 - If an action fails because the DOM changed, observe() again and decide how to proceed.
-- You have NO tool that deletes anything. When you have identified explicit items that match the user's objective, call request_removal(targets) with the exact URL, platform, and description/preview for each item.
+- You have NO tool that deletes anything. When you have identified explicit items that match the user's objective, call request_removal(targets) with the exact item permalink URL (for example a post URL such as /status/<id>, never a profile, feed, or home page URL when a post permalink is visible), platform, and description/preview for each item.
 - Wait for the user's decision from the approval gate. If rejected, you may propose a narrower set or stop.
 - Never fabricate success, never claim an item was removed unless verified, and report blockers honestly.
 """

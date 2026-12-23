@@ -112,6 +112,14 @@ async def run_health_probe(platform: str, storage_state: dict[str, Any]) -> Heal
                     reason=f"Login wall detected (visible password input) on {final_url}.",
                 )
 
+            if spec.key == "x":
+                try:
+                    await page.locator('a[data-testid="AppTabBar_Profile_Link"][href]').first.wait_for(
+                        state="attached", timeout=4000
+                    )
+                except Exception:
+                    pass
+
             handle: str | None = None
             try:
                 handle = await page.evaluate(_EXPLICIT_HANDLE_JS, spec.key)

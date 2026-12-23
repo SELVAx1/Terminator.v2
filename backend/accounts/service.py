@@ -80,7 +80,7 @@ def _account_view_for_platform(
         "id": record.id,
         "platform": spec.key,
         "display_name": spec.display_name,
-        "handle": record.handle or record.label or None,
+        "handle": record.handle or None,
         "expiry": record.expiry.isoformat() if record.expiry else None,
         "status": status,
         "daily_action_count": daily_count,
