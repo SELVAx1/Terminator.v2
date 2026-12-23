@@ -29,6 +29,7 @@ class ElementNode(BaseModel):
     name: str = Field(default="", description="Accessible name or visible text")
     state: dict[str, Any] = Field(default_factory=dict, description="Semantic state flags and values")
     depth: int = Field(default=0, ge=0, description="Nesting depth in the pruned tree")
+    href: str | None = Field(default=None, description="Resolved link URL for link/tab elements")
 
     def format_line(self) -> str:
         """Format as a compact, model-readable numbered line with zero CSS leakage."""
@@ -47,7 +48,8 @@ class ElementNode(BaseModel):
             state_str = f" [{', '.join(parts)}]" if parts else ""
         else:
             state_str = ""
-        return f"{self.index}. {indent}[{self.ref}] {self.role} {label}{state_str}"
+        href_str = f" -> {self.href}" if self.href else ""
+        return f"{self.index}. {indent}[{self.ref}] {self.role} {label}{state_str}{href_str}"
 
 
 class ObserveResult(BaseModel):

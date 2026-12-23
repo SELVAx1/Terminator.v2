@@ -8,19 +8,35 @@ from backend.tools.gate import ApprovalGate
 from backend.tools.models import ToolError
 
 DESTRUCTIVE_NAME_RE = re.compile(
-    r"\b(delete|remove|discard|confirm delete|trash|unpublish)\b", re.IGNORECASE
+    r"\b(delete|remove|discard|confirm delete|trash|unpublish|unlike|undo|unrepost|unretweet|unsave|unbookmark|unvote|unreact|unfollow)\b",
+    re.IGNORECASE,
+)
+SINGLE_CLICK_UNDO_RE = re.compile(
+    r"\b(unlike|unsave|unbookmark|unvote|unreact|unfollow)\b",
+    re.IGNORECASE,
 )
 CANCEL_NAME_RE = re.compile(r"\b(cancel|close|dismiss|keep|no|back)\b", re.IGNORECASE)
 ACTIVATION_KEYS = frozenset({"enter", "return", "space", " "})
 
 
-def is_safe_link_navigation(*, action: str, role: str, name: str) -> bool:
-    """Item 2: non-destructive role='link' click is navigation, not activation."""
-    return (
-        action == "click"
-        and role.lower() == "link"
-        and not DESTRUCTIVE_NAME_RE.search(name or "")
-    )
+def is_safe_link_navigation(
+    *,
+    action: str,
+    role: str,
+    name: str,
+    has_href: bool = False,
+) -> bool:
+    """Non-destructive role='link' or anchor-backed role='tab' click is read-only navigation."""
+    if action != "click":
+        return False
+    if DESTRUCTIVE_NAME_RE.search(name or ""):
+        return False
+    role_l = role.lower()
+    if role_l == "link":
+        return True
+    if role_l == "tab" and has_href:
+        return True
+    return False
 
 
 def check_gate_default_deny(
@@ -33,12 +49,14 @@ def check_gate_default_deny(
     in_dialog: bool,
     owner_url: str,
     page_url: str,
+    has_href: bool = False,
 ) -> str:
     """Default-deny approval check keyed to owning item permalink URL.
 
-    Allows clicking a non-destructive role='link' as read-only navigation.
+    Allows clicking a non-destructive role='link' or anchor-backed role='tab'
+    as read-only navigation.
     """
-    if is_safe_link_navigation(action=action, role=role, name=name):
+    if is_safe_link_navigation(action=action, role=role, name=name, has_href=has_href):
         return page_url
 
     target_key = owner_url

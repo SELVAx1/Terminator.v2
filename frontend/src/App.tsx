@@ -412,21 +412,31 @@ export function App() {
     if (!trimmed || submitting || pendingApproval) return;
     setSubmitting(true);
     setUiError(null);
-    setSteps([]);
-    setApprovals([]);
-    setResults([]);
-    setMessages([]);
-    setExpandedSteps({});
+
+    const continuing = Boolean(activeRun && !isRunLive);
+    if (!continuing) {
+      setSteps([]);
+      setApprovals([]);
+      setResults([]);
+      setMessages([]);
+      setExpandedSteps({});
+    }
 
     try {
-      const res = await fetch('/api/runs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          objective: trimmed,
-          framework: selectedFramework,
-        }),
-      });
+      const res = continuing
+        ? await fetch(`/api/runs/${activeRun!.id}/continue`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message: trimmed }),
+          })
+        : await fetch('/api/runs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              objective: trimmed,
+              framework: selectedFramework,
+            }),
+          });
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({ detail: res.statusText }));
         setUiError(errBody.detail ?? `Run refused to start (${res.status})`);
@@ -884,6 +894,8 @@ export function App() {
               placeholder={
                 pendingApproval
                   ? 'Answer the approval card above before continuing (click Approve, or press R to Reject)'
+                  : activeRun && !isRunLive
+                  ? 'Continue this run (e.g. yes delete those replies) — or click New run'
                   : 'e.g. Clean up my replies on X from 2019'
               }
               aria-label="Objective"

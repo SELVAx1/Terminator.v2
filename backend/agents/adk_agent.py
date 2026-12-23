@@ -13,6 +13,7 @@ from typing import Any
 from backend.agents.base import SHARED_SYSTEM_PROMPT, AgentRunner, AgentRunResult, EmitMessageFn
 from backend.agents.instrumented_tools import InstrumentedToolSurface
 from backend.agents.tool_descriptions import TOOL_DESCRIPTIONS
+from backend.tools.gate import ApprovalGateError
 from backend.tools.models import StaleRefError, ToolError
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
@@ -23,10 +24,10 @@ def build_adk_tools(tools: InstrumentedToolSurface) -> list[Any]:
     from google.adk.tools import FunctionTool
 
     async def _as_data(coro: Any) -> dict[str, Any]:
-        """Item 1: return ToolError/StaleRefError as structured data so the agent decides how to recover."""
+        """Return tool/gate errors as structured data so the agent decides how to recover."""
         try:
             return await coro
-        except (ToolError, StaleRefError) as exc:
+        except (ToolError, StaleRefError, ApprovalGateError) as exc:
             return {"ok": False, "error": str(exc)}
 
     async def goto(url: str) -> dict[str, Any]:

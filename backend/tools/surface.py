@@ -26,17 +26,55 @@ from backend.tools.gating import (
     ACTIVATION_KEYS as _ACTIVATION_KEYS,
     CANCEL_NAME_RE as _CANCEL_NAME_RE,
     DESTRUCTIVE_NAME_RE as _DESTRUCTIVE_NAME_RE,
+    SINGLE_CLICK_UNDO_RE as _SINGLE_CLICK_UNDO_RE,
     check_gate_default_deny,
+    is_safe_link_navigation,
 )
 
-# Walk up from a DOM node to find the owning item permalink (never trusting page URL alone).
+_ELEMENT_HAS_HREF_JS = """function() {
+    const tag = (this.tagName || '').toLowerCase();
+    if (tag !== 'a') return false;
+    const href = this.getAttribute('href');
+    if (!href) return false;
+    const trimmed = href.trim();
+    return Boolean(trimmed && !trimmed.toLowerCase().startsWith('javascript:'));
+}"""
+
+_ELEMENT_HREF_JS = """function() {
+    const tag = (this.tagName || '').toLowerCase();
+    if (tag !== 'a') return null;
+    const raw = this.getAttribute('href');
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('#') || trimmed.toLowerCase().startsWith('javascript:')) return null;
+    return this.href || trimmed;
+}"""
+
+# Walk up from a DOM node to find the owning item permalink (never trusting profile/author links
+# when a real item permalink exists inside the same article/listitem/row).
 _OWNING_ITEM_URL_JS = """function(fallbackUrl) {
-    const item = this.closest && this.closest('article, [role="article"], li, [role="listitem"], tr');
-    if (item) {
+    const pickBestAnchor = (item) => {
         const attrUrl = item.getAttribute('data-item-url');
         if (attrUrl) return attrUrl;
-        const anchor = item.querySelector('a[data-post-anchor][href], a[href]');
-        if (anchor && anchor.href) return anchor.href;
+        const explicitAnchor = item.querySelector('a[data-post-anchor][href]');
+        if (explicitAnchor && explicitAnchor.href) return explicitAnchor.href;
+        const anchors = Array.from(item.querySelectorAll('a[href]')).filter((a) => {
+            const h = (a.getAttribute('href') || '').trim().toLowerCase();
+            return h && !h.startsWith('#') && !h.startsWith('javascript:');
+        });
+        const timeAnchor = anchors.find((a) => Boolean(a.querySelector('time')));
+        if (timeAnchor && timeAnchor.href) return timeAnchor.href;
+        const permalinkAnchor = anchors.find((a) => /\\/(status|statuses|p|reel|reels|tv|comments|posts|photo|video)\\/[^/]+/i.test(a.pathname || ''));
+        if (permalinkAnchor && permalinkAnchor.href) return permalinkAnchor.href;
+        const deeperAnchor = anchors.find((a) => (a.pathname || '').split('/').filter(Boolean).length >= 2);
+        if (deeperAnchor && deeperAnchor.href) return deeperAnchor.href;
+        if (anchors[0] && anchors[0].href) return anchors[0].href;
+        return null;
+    };
+    const item = this.closest && this.closest('article, [role="article"], li, [role="listitem"], tr');
+    if (item) {
+        const best = pickBestAnchor(item);
+        if (best) return best;
     }
     if (this.tagName && this.tagName.toLowerCase() === 'a' && this.href) {
         return this.href;
@@ -56,9 +94,24 @@ _ACTIVE_ELEMENT_INFO_JS = """(fallbackUrl) => {
     const item = el.closest && el.closest('article, [role="article"], li, [role="listitem"], tr');
     if (item) {
         const attrUrl = item.getAttribute('data-item-url');
-        const anchor = item.querySelector('a[data-post-anchor][href], a[href]');
-        if (attrUrl) ownerUrl = attrUrl;
-        else if (anchor && anchor.href) ownerUrl = anchor.href;
+        if (attrUrl) {
+            ownerUrl = attrUrl;
+        } else {
+            const explicitAnchor = item.querySelector('a[data-post-anchor][href]');
+            if (explicitAnchor && explicitAnchor.href) {
+                ownerUrl = explicitAnchor.href;
+            } else {
+                const anchors = Array.from(item.querySelectorAll('a[href]')).filter((a) => {
+                    const h = (a.getAttribute('href') || '').trim().toLowerCase();
+                    return h && !h.startsWith('#') && !h.startsWith('javascript:');
+                });
+                const timeAnchor = anchors.find((a) => Boolean(a.querySelector('time')));
+                const permalinkAnchor = anchors.find((a) => /\\/(status|statuses|p|reel|reels|tv|comments|posts|photo|video)\\/[^/]+/i.test(a.pathname || ''));
+                const deeperAnchor = anchors.find((a) => (a.pathname || '').split('/').filter(Boolean).length >= 2);
+                const chosen = timeAnchor || permalinkAnchor || deeperAnchor || anchors[0];
+                if (chosen && chosen.href) ownerUrl = chosen.href;
+            }
+        }
     }
     return { role, name, in_dialog: inDialog, owner_url: ownerUrl };
 }"""
@@ -274,16 +327,56 @@ class UniversalToolSurface:
         self._session = session
         self._approval_gate: ApprovalGate = approval_gate or UnconfiguredApprovalGate()
         self._last_snapshot: ObserveSnapshot | None = None
+        self._last_opened_item_url: str | None = None
 
     def tool_names(self) -> tuple[str, ...]:
         """Return the exact invariant list of universal tool names."""
         return TOOL_NAMES
 
-    async def _capture_snapshot(self) -> ObserveSnapshot:
+    async def _capture_snapshot(self, *, include_hrefs: bool = False) -> ObserveSnapshot:
         page = self._session.page
         ax_nodes = await self._session.get_full_ax_tree()
         title = await page.title()
-        return build_observe_snapshot(ax_nodes, url=page.url, title=title)
+        snapshot = build_observe_snapshot(ax_nodes, url=page.url, title=title)
+        if include_hrefs:
+            await self._enrich_link_hrefs(snapshot)
+        return snapshot
+
+    async def _enrich_link_hrefs(self, snapshot: ObserveSnapshot) -> None:
+        targets = [
+            el
+            for el in snapshot.result.elements
+            if el.role in ("link", "tab")
+            and snapshot.entries_by_ref.get(el.ref) is not None
+            and snapshot.entries_by_ref[el.ref].backend_dom_node_id is not None
+        ][:60]
+        if not targets:
+            return
+
+        async def _read_one(backend_node_id: int) -> str | None:
+            try:
+                val = await self._session.call_on_backend_node(backend_node_id, _ELEMENT_HREF_JS, [])
+                return str(val) if isinstance(val, str) and val.strip() else None
+            except Exception:
+                return None
+
+        hrefs = await asyncio.gather(
+            *(_read_one(snapshot.entries_by_ref[el.ref].backend_dom_node_id) for el in targets)  # type: ignore[arg-type]
+        )
+        changed = False
+        for el, href in zip(targets, hrefs):
+            if href:
+                el.href = href
+                changed = True
+        if changed:
+            lines = [
+                f"URL: {snapshot.result.url}",
+                f"Title: {snapshot.result.title}",
+                f"Snapshot: {snapshot.result.snapshot_hash} ({len(snapshot.result.elements)} elements)",
+                "",
+            ]
+            lines.extend(el.format_line() for el in snapshot.result.elements)
+            snapshot.result.formatted = "\n".join(lines)
 
     # 1. goto(url)
     async def goto(self, url: str) -> ActionResult:
@@ -292,6 +385,7 @@ class UniversalToolSurface:
             raise ToolError("goto(url) requires a non-empty URL string.")
         page = self._session.page
         self._last_snapshot = None
+        self._last_opened_item_url = None
         response = await page.goto(url, wait_until="domcontentloaded")
         status = response.status if response is not None else None
         return ActionResult(
@@ -303,8 +397,8 @@ class UniversalToolSurface:
 
     # 2. observe()
     async def observe(self) -> ObserveResult:
-        """Capture and return the pruned accessibility tree with stable refs."""
-        snapshot = await self._capture_snapshot()
+        """Capture and return the pruned accessibility tree with stable refs and real link hrefs."""
+        snapshot = await self._capture_snapshot(include_hrefs=True)
         self._last_snapshot = snapshot
         return snapshot.result
 
@@ -319,6 +413,15 @@ class UniversalToolSurface:
             pass
         return fallback_url
 
+    async def _element_has_href(self, backend_node_id: int) -> bool:
+        try:
+            res = await self._session.call_on_backend_node(
+                backend_node_id, _ELEMENT_HAS_HREF_JS, []
+            )
+            return bool(res)
+        except Exception:
+            return False
+
     def _check_gate_default_deny(
         self,
         *,
@@ -329,6 +432,7 @@ class UniversalToolSurface:
         in_dialog: bool,
         owner_url: str,
         page_url: str,
+        has_href: bool = False,
     ) -> str:
         """Wave 1 (1.1, 1.2, 1.3): default-deny keyed to owning item permalink URL."""
         return check_gate_default_deny(
@@ -340,6 +444,7 @@ class UniversalToolSurface:
             in_dialog=in_dialog,
             owner_url=owner_url,
             page_url=page_url,
+            has_href=has_href,
         )
 
     # 3. click(ref)
@@ -359,6 +464,22 @@ class UniversalToolSurface:
 
         current_url = current.result.url
         owner_url = await self._resolve_owner_url(entry.backend_dom_node_id, current_url)
+        role_l = entry.role.lower()
+        # Portal menus/dialogs attach to document.body outside <article>; reuse the exact
+        # approved item whose menu/options control was just opened (never any unapproved item).
+        if (
+            owner_url == current_url
+            and self._last_opened_item_url
+            and (role_l in ("menuitem", "menuitemcheckbox", "menuitemradio") or entry.in_dialog)
+            and self._approval_gate.is_url_approved(self._last_opened_item_url)
+            and self._approval_gate.approval_state(self._last_opened_item_url) not in (None, "acted")
+        ):
+            owner_url = self._last_opened_item_url
+        has_href = (
+            await self._element_has_href(entry.backend_dom_node_id)
+            if role_l == "tab"
+            else False
+        )
         target_key = self._check_gate_default_deny(
             action="click",
             ref=ref,
@@ -367,26 +488,36 @@ class UniversalToolSurface:
             in_dialog=entry.in_dialog,
             owner_url=owner_url,
             page_url=current_url,
+            has_href=has_href,
         )
         target_state = self._approval_gate.approval_state(target_key)
         name_matches_destructive = bool(_DESTRUCTIVE_NAME_RE.search(entry.name or ""))
+        is_single_undo = bool(_SINGLE_CLICK_UNDO_RE.search(entry.name or "")) and not entry.in_dialog
 
         is_dialog_commit = (
             entry.in_dialog
             and not _CANCEL_NAME_RE.search(entry.name or "")
             and (target_state == "armed" or name_matches_destructive)
         )
-        is_menu_arm = name_matches_destructive and not entry.in_dialog
+        is_menu_arm = name_matches_destructive and not entry.in_dialog and not is_single_undo
 
-        is_safe_nav = (
-            entry.role.lower() == "link"
-            and not _DESTRUCTIVE_NAME_RE.search(entry.name or "")
+        is_safe_nav = is_safe_link_navigation(
+            action="click",
+            role=entry.role,
+            name=entry.name,
+            has_href=has_href,
         )
         if not is_safe_nav:
-            if is_dialog_commit and target_state in ("unarmed", "armed"):
+            if (is_dialog_commit or is_single_undo) and target_state in ("unarmed", "armed"):
                 self._approval_gate.mark_url_acted(target_key)
+                if self._last_opened_item_url == target_key:
+                    self._last_opened_item_url = None
             elif is_menu_arm and target_state == "unarmed":
                 self._approval_gate.arm_approved_url(target_key)
+                if target_key != current_url:
+                    self._last_opened_item_url = target_key
+            elif target_key != current_url and self._approval_gate.is_url_approved(target_key):
+                self._last_opened_item_url = target_key
 
         await self._session.call_on_backend_node(
             entry.backend_dom_node_id,

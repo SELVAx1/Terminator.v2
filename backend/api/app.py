@@ -59,6 +59,12 @@ class CreateRunRequest(BaseModel):
     )
 
 
+class ContinueRunRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    step_budget: int | None = Field(default=None, ge=1, le=200)
+    headless: bool | None = None
+
+
 class ApprovalDecisionRequest(BaseModel):
     decision: Literal["approved", "rejected"]
     approval_token: str | None = None
@@ -477,20 +483,14 @@ def create_app(
             run_gates.pop(run_id, None)
             run_tasks.pop(run_id, None)
 
-    @app.post("/api/runs", status_code=201)
-    async def create_run(payload: CreateRunRequest, request: Request) -> JSONResponse:
-        base_url = str(request.base_url).rstrip("/")
-        demo_url = default_demo_url or f"{base_url}/api/fixtures/test_page.html"
-
-        # Resolve framework first (never silently fall back).
-        agent: AgentRunner
-        if payload.framework in injected_agents:
-            agent = injected_agents[payload.framework]
-        elif payload.framework == "fake":
-            agent = FakeGotoObserveAgent(default_url=demo_url)
-        elif payload.framework == "baseline":
-            agent = DeterministicBaselineAgent(default_url=demo_url)
-        elif payload.framework == "adk":
+    def _resolve_agent(framework: FrameworkName, demo_url: str) -> AgentRunner:
+        if framework in injected_agents:
+            return injected_agents[framework]
+        if framework == "fake":
+            return FakeGotoObserveAgent(default_url=demo_url)
+        if framework == "baseline":
+            return DeterministicBaselineAgent(default_url=demo_url)
+        if framework == "adk":
             if not _module_installed("google.adk"):
                 raise HTTPException(
                     status_code=501,
@@ -501,8 +501,8 @@ def create_app(
                     status_code=400,
                     detail="GEMINI_API_KEY (or GOOGLE_API_KEY) is not set in the server environment.",
                 )
-            agent = AdkAgentRunner()
-        elif payload.framework == "agent_framework":
+            return AdkAgentRunner()
+        if framework == "agent_framework":
             if not (_module_installed("agent_framework") and _module_installed("agent_framework_gemini")):
                 raise HTTPException(
                     status_code=501,
@@ -513,9 +513,16 @@ def create_app(
                     status_code=400,
                     detail="GEMINI_API_KEY (or GOOGLE_API_KEY) is not set in the server environment.",
                 )
-            agent = AgentFrameworkRunner()
-        else:
-            raise HTTPException(status_code=400, detail=f"Unsupported framework: {payload.framework}")
+            return AgentFrameworkRunner()
+        raise HTTPException(status_code=400, detail=f"Unsupported framework: {framework}")
+
+    @app.post("/api/runs", status_code=201)
+    async def create_run(payload: CreateRunRequest, request: Request) -> JSONResponse:
+        base_url = str(request.base_url).rstrip("/")
+        demo_url = default_demo_url or f"{base_url}/api/fixtures/test_page.html"
+
+        # Resolve framework first (never silently fall back).
+        agent = _resolve_agent(payload.framework, demo_url)
 
         # Addendum run binding: bind an account whenever a platform is specified or detected.
         target_platform = (
@@ -566,6 +573,76 @@ def create_app(
         resp_payload = run.model_dump(mode="json")
         resp_payload["approval_token"] = run_approval_tokens[run.id]
         return JSONResponse(status_code=201, content=resp_payload)
+
+    @app.post("/api/runs/{run_id}/continue")
+    async def continue_run(run_id: str, payload: ContinueRunRequest, request: Request) -> JSONResponse:
+        """Continue conversation on an existing finished run with the same locked framework & account."""
+        run = store.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+        if run.status in ("pending", "running", "awaiting_approval"):
+            raise HTTPException(status_code=409, detail="Run is still active; wait or stop it first.")
+
+        base_url = str(request.base_url).rstrip("/")
+        demo_url = default_demo_url or f"{base_url}/api/fixtures/test_page.html"
+        agent = _resolve_agent(run.framework, demo_url)
+
+        target_platform = run.platform or _detect_platform_from_objective(payload.message)
+        bound_account_id: str | None = run.account_id
+        bound_storage_state: dict[str, Any] | None = None
+        if target_platform:
+            try:
+                acc, decrypted = account_service.resolve_for_run(target_platform)
+                bound_account_id = acc.id
+                bound_storage_state = decrypted
+            except (ValueError, AccountServiceError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        follow_text = payload.message.strip()
+        user_msg = {"role": "user", "text": follow_text, "timestamp": utc_now().isoformat()}
+        run_messages.setdefault(run.id, []).append(user_msg)
+
+        # Build concise context from prior turns in this same run so the agent continues seamlessly.
+        prior_lines = [f"Original objective: {run.objective}"]
+        for msg in run_messages.get(run.id, [])[-6:-1]:
+            prior_lines.append(f"{msg['role'].upper()}: {msg['text'][:400]}")
+        continuation_objective = (
+            "Continue this ongoing run using the context below.\n"
+            + "\n".join(prior_lines)
+            + f"\n\nUSER FOLLOW-UP: {follow_text}"
+        )
+
+        existing_steps = store.list_steps(run.id)
+        add_budget = payload.step_budget or 40
+        new_budget = len(existing_steps) + add_budget
+        headless = (
+            payload.headless
+            if payload.headless is not None
+            else (os.environ.get("TERMINATOR_HEADLESS", "false").lower() in ("1", "true", "yes"))
+        )
+
+        updated = store.update_run_status(run.id, "pending", finished_at=None, error_message=None)
+        if run.id not in run_approval_tokens:
+            run_approval_tokens[run.id] = secrets.token_urlsafe(24)
+
+        task = asyncio.create_task(
+            _execute_run(
+                run.id,
+                continuation_objective,
+                agent,
+                new_budget,
+                headless,
+                bound_account_id,
+                target_platform,
+                bound_storage_state,
+            )
+        )
+        run_tasks[run.id] = task
+
+        resp_payload = updated.model_dump(mode="json")
+        resp_payload["step_budget"] = new_budget
+        resp_payload["approval_token"] = run_approval_tokens[run.id]
+        return JSONResponse(status_code=200, content=resp_payload)
 
     @app.get("/api/runs/{run_id}/events")
     async def stream_run_events(run_id: str, request: Request) -> StreamingResponse:
