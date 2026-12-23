@@ -93,6 +93,10 @@ class RunRepository(ABC):
         finished_at: datetime | None = None,
         totals: dict[str, Any] | None = None,
         error_message: str | None = None,
+        step_budget: int | None = None,
+        clear_error: bool = False,
+        platform: str | None = None,
+        account_id: str | None = None,
     ) -> RunRecord: ...
 
     @abstractmethod
@@ -287,17 +291,30 @@ class MemoryRunRepository(RunRepository):
         finished_at: datetime | None = None,
         totals: dict[str, Any] | None = None,
         error_message: str | None = None,
+        step_budget: int | None = None,
+        clear_error: bool = False,
+        platform: str | None = None,
+        account_id: str | None = None,
     ) -> RunRecord:
         rec = self._runs.get(run_id)
         if rec is None:
             raise KeyError(f"Unknown run_id: {run_id}")
         updates: dict[str, Any] = {"status": status}
+        if clear_error:
+            updates["error_message"] = None
+            updates["finished_at"] = None
         if finished_at is not None:
             updates["finished_at"] = finished_at
         if totals is not None:
             updates["totals"] = dict(totals)
         if error_message is not None:
             updates["error_message"] = error_message
+        if step_budget is not None:
+            updates["step_budget"] = step_budget
+        if platform is not None:
+            updates["platform"] = platform
+        if account_id is not None:
+            updates["account_id"] = account_id
         updated = rec.model_copy(update=updates)
         self._runs[run_id] = updated
         return updated.model_copy(deep=True)
@@ -556,14 +573,27 @@ class SupabaseRepository(RunRepository):
         finished_at: datetime | None = None,
         totals: dict[str, Any] | None = None,
         error_message: str | None = None,
+        step_budget: int | None = None,
+        clear_error: bool = False,
+        platform: str | None = None,
+        account_id: str | None = None,
     ) -> RunRecord:
         payload: dict[str, Any] = {"status": status}
+        if clear_error:
+            payload["error_message"] = None
+            payload["finished_at"] = None
         if finished_at is not None:
             payload["finished_at"] = finished_at.isoformat()
         if totals is not None:
             payload["totals"] = totals
         if error_message is not None:
             payload["error_message"] = error_message
+        if step_budget is not None:
+            payload["step_budget"] = step_budget
+        if platform is not None:
+            payload["platform"] = platform
+        if account_id is not None:
+            payload["account_id"] = account_id
         res = self._client.table("runs").update(payload).eq("id", run_id).execute()
         if not res.data:
             raise KeyError(f"Unknown run_id: {run_id}")

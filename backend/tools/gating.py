@@ -15,8 +15,29 @@ SINGLE_CLICK_UNDO_RE = re.compile(
     r"\b(unlike|unsave|unbookmark|unvote|unreact|unfollow)\b",
     re.IGNORECASE,
 )
-CANCEL_NAME_RE = re.compile(r"\b(cancel|close|dismiss|keep|no|back)\b", re.IGNORECASE)
+CANCEL_NAME_RE = re.compile(
+    r"\b(cancel|close|dismiss|keep|no|back|not now|maybe later|no thanks|skip|never mind|ignore)\b",
+    re.IGNORECASE,
+)
 ACTIVATION_KEYS = frozenset({"enter", "return", "space", " "})
+
+
+def is_safe_dialog_dismiss(
+    *,
+    action: str,
+    role: str,
+    name: str,
+    in_dialog: bool,
+) -> bool:
+    """Non-destructive dismiss/cancel button inside a dialog or alertdialog."""
+    if action != "click" or not in_dialog:
+        return False
+    if role.lower() != "button":
+        return False
+    text = (name or "").strip()
+    if not text or DESTRUCTIVE_NAME_RE.search(text):
+        return False
+    return bool(CANCEL_NAME_RE.search(text))
 
 
 def is_safe_link_navigation(
@@ -57,6 +78,8 @@ def check_gate_default_deny(
     as read-only navigation.
     """
     if is_safe_link_navigation(action=action, role=role, name=name, has_href=has_href):
+        return page_url
+    if is_safe_dialog_dismiss(action=action, role=role, name=name, in_dialog=in_dialog):
         return page_url
 
     target_key = owner_url

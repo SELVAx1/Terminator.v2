@@ -28,6 +28,7 @@ from backend.tools.gating import (
     DESTRUCTIVE_NAME_RE as _DESTRUCTIVE_NAME_RE,
     SINGLE_CLICK_UNDO_RE as _SINGLE_CLICK_UNDO_RE,
     check_gate_default_deny,
+    is_safe_dialog_dismiss,
     is_safe_link_navigation,
 )
 
@@ -497,18 +498,25 @@ class UniversalToolSurface:
         is_dialog_commit = (
             entry.in_dialog
             and not _CANCEL_NAME_RE.search(entry.name or "")
-            and (target_state == "armed" or name_matches_destructive)
+            and target_state == "armed"
         )
-        is_menu_arm = name_matches_destructive and not entry.in_dialog and not is_single_undo
+        is_menu_arm = name_matches_destructive and not is_single_undo and target_state == "unarmed"
 
-        is_safe_nav = is_safe_link_navigation(
+        is_safe_bypass = is_safe_link_navigation(
             action="click",
             role=entry.role,
             name=entry.name,
             has_href=has_href,
+        ) or is_safe_dialog_dismiss(
+            action="click",
+            role=entry.role,
+            name=entry.name,
+            in_dialog=entry.in_dialog,
         )
-        if not is_safe_nav:
-            if (is_dialog_commit or is_single_undo) and target_state in ("unarmed", "armed"):
+        if not is_safe_bypass:
+            if (is_dialog_commit and target_state == "armed") or (
+                is_single_undo and target_state in ("unarmed", "armed")
+            ):
                 self._approval_gate.mark_url_acted(target_key)
                 if self._last_opened_item_url == target_key:
                     self._last_opened_item_url = None

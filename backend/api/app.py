@@ -7,6 +7,7 @@ import hmac
 import importlib.util
 import json
 import os
+import re
 import secrets
 from pathlib import Path
 from typing import Any, Literal
@@ -84,17 +85,123 @@ def _module_installed(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
 
+_PLATFORM_LABELS: dict[str, str] = {
+    "x": "X",
+    "instagram": "Instagram",
+    "facebook": "Facebook",
+    "reddit": "Reddit",
+}
+
+
 def _detect_platform_from_objective(objective: str) -> str | None:
-    low = objective.lower()
-    if any(k in low for k in ("instagram", "ig.com", "instagram.com")):
+    low = objective.lower().strip()
+    if re.search(r"\b(instagram|ig\.com|instagram\.com)\b", low) or low == "ig":
         return "instagram"
-    if any(k in low for k in ("facebook", "fb.com", "facebook.com")):
+    if re.search(r"\b(facebook|fb\.com|facebook\.com)\b", low) or low == "fb":
         return "facebook"
-    if any(k in low for k in ("reddit", "reddit.com")):
+    if re.search(r"\b(reddit|reddit\.com)\b", low):
         return "reddit"
-    if any(k in low for k in (" on x ", " on x.", "twitter", "x.com", "my tweets", "my replies on x")):
+    if re.search(r"\b(twitter|x\.com|tweets?|on x|in x)\b", low) or low == "x":
         return "x"
     return None
+
+
+def _has_explicit_url(text: str) -> bool:
+    low = text.lower()
+    return "http://" in low or "https://" in low
+
+
+def _format_platform_question(connected: list[str]) -> str:
+    if connected:
+        labels = [_PLATFORM_LABELS.get(p, p) for p in connected]
+        joined = ", ".join(labels)
+        return (
+            f"Which platform should I work on? Connected accounts: {joined}. "
+            f"Reply with the platform name (for example: 'on {labels[0]}')."
+        )
+    return (
+        "Which platform should I work on? No accounts are connected yet — "
+        "connect X, Instagram, Facebook, or Reddit in the Sessions panel first, "
+        "then reply with the platform name."
+    )
+
+
+def _build_continuation_checkpoint(
+    run: RunRecord,
+    steps: list[Any],
+    approvals: list[Any],
+    results: list[Any],
+    prior_messages: list[dict[str, Any]],
+    follow_text: str,
+) -> str:
+    lines: list[str] = [f"Original objective: {run.objective}"]
+    if run.platform:
+        lines.append(f"Bound platform: {_PLATFORM_LABELS.get(run.platform, run.platform)}")
+
+    last_url: str | None = None
+    for s in reversed(steps):
+        detail = s.detail if isinstance(s.detail, dict) else {}
+        cand = detail.get("url")
+        if isinstance(cand, str) and cand.startswith(("http://", "https://")):
+            last_url = cand
+            break
+        if isinstance(s.ref_or_url, str) and s.ref_or_url.startswith(("http://", "https://")):
+            last_url = s.ref_or_url
+            break
+
+    if steps:
+        lines.append("")
+        lines.append(f"Checkpoint from previous {len(steps)} step(s):")
+        if last_url:
+            lines.append(f"- Last URL: {last_url}")
+        lines.append("- Recent steps:")
+        for s in steps[-8:]:
+            target = s.ref_or_url or ""
+            line = f"  {s.step_index}. {s.tool}({target}) -> {s.outcome}"
+            if s.outcome == "error" and isinstance(s.detail, dict) and s.detail.get("error"):
+                line += f" ({str(s.detail['error'])[:160]})"
+            lines.append(line)
+
+    result_by_url: dict[str, str] = {}
+    for r in results:
+        result_by_url[r.target_url] = r.verdict
+
+    approved_lines: list[str] = []
+    rejected_urls: list[str] = []
+    for a in approvals:
+        for t in a.targets or []:
+            u = t.get("url")
+            if not u:
+                continue
+            if a.decision == "approved":
+                verdict = result_by_url.get(u)
+                status_note = f" (verified: {verdict})" if verdict else " (previously approved)"
+                approved_lines.append(f"  - {u}{status_note}")
+            elif a.decision == "rejected":
+                rejected_urls.append(u)
+
+    if approved_lines:
+        lines.append("- Previously approved targets:")
+        lines.extend(approved_lines)
+    if rejected_urls:
+        lines.append("- Previously rejected targets (do not re-propose unless asked):")
+        for u in rejected_urls:
+            lines.append(f"  - {u}")
+
+    if prior_messages:
+        lines.append("- Recent conversation:")
+        for msg in prior_messages[-4:]:
+            lines.append(f"  {msg['role'].upper()}: {str(msg['text'])[:300]}")
+
+    lines.append("")
+    if last_url or steps:
+        lines.append(
+            "Resume from the last URL and next incomplete step above; "
+            "do NOT restart from the home page unless needed. "
+            "Do NOT repeat items already verified as removed."
+        )
+    lines.append(f"\nUSER FOLLOW-UP: {follow_text}")
+    return "Continue this ongoing run using the checkpoint below.\n" + "\n".join(lines)
 
 
 def create_app(
@@ -239,6 +346,12 @@ def create_app(
         runs = [r.model_dump(mode="json") for r in store.list_runs()]
         return {"runs": runs, "storage_backend": store.backend_name}
 
+    def _get_run_messages(run: RunRecord) -> list[dict[str, Any]]:
+        msgs = run_messages.get(run.id)
+        if msgs:
+            return msgs
+        return [{"role": "user", "text": run.objective, "timestamp": run.started_at.isoformat()}]
+
     @app.get("/api/runs/{run_id}")
     async def get_run(run_id: str) -> dict[str, Any]:
         run = store.get_run(run_id)
@@ -249,7 +362,7 @@ def create_app(
             "steps": [s.model_dump(mode="json") for s in store.list_steps(run_id)],
             "approvals": [a.model_dump(mode="json") for a in store.list_approvals(run_id)],
             "results": [r.model_dump(mode="json") for r in store.list_results(run_id)],
-            "messages": run_messages.get(run_id, []),
+            "messages": _get_run_messages(run),
         }
 
     @app.post("/api/runs/{run_id}/stop")
@@ -516,6 +629,21 @@ def create_app(
             return AgentFrameworkRunner()
         raise HTTPException(status_code=400, detail=f"Unsupported framework: {framework}")
 
+    def _list_connected_platforms() -> list[str]:
+        try:
+            return [
+                str(a["platform"])
+                for a in account_service.list_platform_accounts()
+                if a.get("status") in ("connected", "expiring_soon")
+            ]
+        except Exception:
+            return []
+
+    def _resolve_target_platform(objective: str, explicit_platform: str | None = None) -> str | None:
+        if explicit_platform:
+            return explicit_platform.strip().lower()
+        return _detect_platform_from_objective(objective)
+
     @app.post("/api/runs", status_code=201)
     async def create_run(payload: CreateRunRequest, request: Request) -> JSONResponse:
         base_url = str(request.base_url).rstrip("/")
@@ -524,12 +652,39 @@ def create_app(
         # Resolve framework first (never silently fall back).
         agent = _resolve_agent(payload.framework, demo_url)
 
-        # Addendum run binding: bind an account whenever a platform is specified or detected.
-        target_platform = (
-            payload.platform.strip().lower()
-            if payload.platform
-            else _detect_platform_from_objective(payload.objective)
+        target_platform = _resolve_target_platform(payload.objective, payload.platform)
+        needs_platform_prompt = (
+            payload.framework in ("adk", "agent_framework")
+            and payload.framework not in injected_agents
+            and target_platform is None
+            and not _has_explicit_url(payload.objective)
         )
+        if needs_platform_prompt:
+            now = utc_now()
+            run = store.create_run(
+                RunRecord(
+                    framework=payload.framework,
+                    model_version=agent.model_version,
+                    objective=payload.objective.strip(),
+                    account_id=None,
+                    platform=None,
+                    step_budget=payload.step_budget,
+                    status="completed",
+                    finished_at=now,
+                    totals={"steps": 0, "tool_calls": 0, "errors": 0, "latency_ms": 0},
+                )
+            )
+            question = _format_platform_question(_list_connected_platforms())
+            run_messages[run.id] = [
+                {"role": "user", "text": run.objective, "timestamp": run.started_at.isoformat()},
+                {"role": "assistant", "text": question, "timestamp": now.isoformat()},
+            ]
+            run_approval_tokens[run.id] = secrets.token_urlsafe(24)
+            resp_payload = run.model_dump(mode="json")
+            resp_payload["approval_token"] = run_approval_tokens[run.id]
+            return JSONResponse(status_code=201, content=resp_payload)
+
+        # Addendum run binding: bind an account whenever a platform is specified or detected.
         bound_account_id: str | None = None
         bound_storage_state: dict[str, Any] | None = None
         if target_platform:
@@ -587,7 +742,32 @@ def create_app(
         demo_url = default_demo_url or f"{base_url}/api/fixtures/test_page.html"
         agent = _resolve_agent(run.framework, demo_url)
 
-        target_platform = run.platform or _detect_platform_from_objective(payload.message)
+        follow_text = payload.message.strip()
+        if run.id not in run_messages:
+            run_messages[run.id] = _get_run_messages(run)
+        prior_messages = list(run_messages[run.id])
+        user_msg = {"role": "user", "text": follow_text, "timestamp": utc_now().isoformat()}
+        run_messages[run.id].append(user_msg)
+
+        target_platform = run.platform or _resolve_target_platform(follow_text)
+        needs_platform_prompt = (
+            run.framework in ("adk", "agent_framework")
+            and run.framework not in injected_agents
+            and target_platform is None
+            and not _has_explicit_url(run.objective)
+            and not _has_explicit_url(follow_text)
+        )
+        if needs_platform_prompt:
+            question = _format_platform_question(_list_connected_platforms())
+            run_messages[run.id].append(
+                {"role": "assistant", "text": question, "timestamp": utc_now().isoformat()}
+            )
+            if run.id not in run_approval_tokens:
+                run_approval_tokens[run.id] = secrets.token_urlsafe(24)
+            resp_payload = run.model_dump(mode="json")
+            resp_payload["approval_token"] = run_approval_tokens[run.id]
+            return JSONResponse(status_code=200, content=resp_payload)
+
         bound_account_id: str | None = run.account_id
         bound_storage_state: dict[str, Any] | None = None
         if target_platform:
@@ -598,21 +778,9 @@ def create_app(
             except (ValueError, AccountServiceError) as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        follow_text = payload.message.strip()
-        user_msg = {"role": "user", "text": follow_text, "timestamp": utc_now().isoformat()}
-        run_messages.setdefault(run.id, []).append(user_msg)
-
-        # Build concise context from prior turns in this same run so the agent continues seamlessly.
-        prior_lines = [f"Original objective: {run.objective}"]
-        for msg in run_messages.get(run.id, [])[-6:-1]:
-            prior_lines.append(f"{msg['role'].upper()}: {msg['text'][:400]}")
-        continuation_objective = (
-            "Continue this ongoing run using the context below.\n"
-            + "\n".join(prior_lines)
-            + f"\n\nUSER FOLLOW-UP: {follow_text}"
-        )
-
         existing_steps = store.list_steps(run.id)
+        existing_approvals = store.list_approvals(run.id)
+        existing_results = store.list_results(run.id)
         add_budget = payload.step_budget or 40
         new_budget = len(existing_steps) + add_budget
         headless = (
@@ -621,7 +789,22 @@ def create_app(
             else (os.environ.get("TERMINATOR_HEADLESS", "false").lower() in ("1", "true", "yes"))
         )
 
-        updated = store.update_run_status(run.id, "pending", finished_at=None, error_message=None)
+        updated = store.update_run_status(
+            run.id,
+            "pending",
+            step_budget=new_budget,
+            clear_error=True,
+            platform=target_platform,
+            account_id=bound_account_id,
+        )
+        continuation_objective = _build_continuation_checkpoint(
+            updated,
+            existing_steps,
+            existing_approvals,
+            existing_results,
+            prior_messages,
+            follow_text,
+        )
         if run.id not in run_approval_tokens:
             run_approval_tokens[run.id] = secrets.token_urlsafe(24)
 
@@ -640,7 +823,6 @@ def create_app(
         run_tasks[run.id] = task
 
         resp_payload = updated.model_dump(mode="json")
-        resp_payload["step_budget"] = new_budget
         resp_payload["approval_token"] = run_approval_tokens[run.id]
         return JSONResponse(status_code=200, content=resp_payload)
 
@@ -657,7 +839,7 @@ def create_app(
             # Wave 5 (5.1): subscribe FIRST so a 'done' event published during replay is never lost.
             async with bus.subscription(run_id) as queue:
                 yield _sse("run_status", run.model_dump(mode="json"))
-                for msg in run_messages.get(run_id, []):
+                for msg in _get_run_messages(run):
                     yield _sse("message", msg)
                 for step in store.list_steps(run_id):
                     yield _sse("step", step.model_dump(mode="json"))

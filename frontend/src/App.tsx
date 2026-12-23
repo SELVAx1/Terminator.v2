@@ -13,25 +13,28 @@ import type {
 } from './types';
 
 function formatStepTarget(step: RunStepRecord): string {
+  const detail = step.detail ?? {};
+  const args = step.args ?? {};
   if (step.outcome === 'error') {
-    return String(step.detail.error ?? 'Error');
+    return String(detail.error ?? 'Error');
   }
-  if (step.tool === 'goto') return String(step.args.url ?? step.ref_or_url ?? '');
+  if (step.tool === 'goto') return String(args.url ?? step.ref_or_url ?? '');
   if (step.tool === 'observe') {
-    const count = step.detail.element_count;
+    const count = detail.element_count;
     return typeof count === 'number' ? `${count} pruned elements` : 'accessibility tree';
   }
   if (step.tool === 'click') {
-    return `${step.detail.role ?? ''} "${step.detail.name ?? step.ref_or_url ?? ''}"`.trim();
+    return `${detail.role ?? ''} "${detail.name ?? step.ref_or_url ?? ''}"`.trim();
   }
   if (step.tool === 'type') {
-    return `${step.ref_or_url ?? ''} (${String(step.args.text ?? '').length} chars)`;
+    const len = typeof args.length === 'number' ? args.length : String(args.text ?? '').length;
+    return `${step.ref_or_url ?? ''} (${len} chars)`;
   }
   if (step.tool === 'request_removal') {
-    const count = Array.isArray(step.args.targets) ? step.args.targets.length : 0;
+    const count = Array.isArray(args.targets) ? args.targets.length : 0;
     return `${count} target(s) -> ${step.outcome}`;
   }
-  return step.ref_or_url ?? JSON.stringify(step.args);
+  return step.ref_or_url ?? JSON.stringify(args);
 }
 
 function statusBadgeClass(status: string): string {
@@ -162,6 +165,7 @@ export function App() {
 
   const eventSourceRef = useRef<EventSource | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const selectReqIdRef = useRef(0);
 
   const isFrameworkLocked = activeRun !== null;
   const isRunLive =
@@ -330,31 +334,42 @@ export function App() {
   }
 
   async function selectRun(runId: string) {
+    const reqId = ++selectReqIdRef.current;
     setUiError(null);
     eventSourceRef.current?.close();
+    eventSourceRef.current = null;
     setSteps([]);
     setApprovals([]);
     setResults([]);
     setMessages([]);
     setExpandedSteps({});
-    const res = await fetch(`/api/runs/${runId}`);
-    if (!res.ok) {
-      setUiError(`Failed to load run ${runId}: ${res.status}`);
-      return;
-    }
-    const data = await res.json();
-    setActiveRun(data.run);
-    setSelectedFramework(data.run.framework);
-    setMessages(data.messages ?? []);
-    setSteps(data.steps ?? []);
-    setApprovals(data.approvals ?? []);
-    setResults(data.results ?? []);
-    if (
-      data.run.status === 'pending' ||
-      data.run.status === 'running' ||
-      data.run.status === 'awaiting_approval'
-    ) {
-      openEventStream(runId);
+    try {
+      const res = await fetch(`/api/runs/${encodeURIComponent(runId)}`);
+      if (reqId !== selectReqIdRef.current) return;
+      if (!res.ok) {
+        const bodyText = await res.text().catch(() => '');
+        const firstLine = (bodyText.split(/\r?\n/).find((l) => l.trim()) ?? res.statusText).trim();
+        setUiError(`Failed to load run ${runId} (${res.status}): ${firstLine}`);
+        return;
+      }
+      const data = await res.json();
+      if (reqId !== selectReqIdRef.current) return;
+      setActiveRun(data.run);
+      setSelectedFramework(data.run.framework);
+      setMessages(Array.isArray(data.messages) ? data.messages : []);
+      setSteps(Array.isArray(data.steps) ? data.steps : []);
+      setApprovals(Array.isArray(data.approvals) ? data.approvals : []);
+      setResults(Array.isArray(data.results) ? data.results : []);
+      if (
+        data.run.status === 'pending' ||
+        data.run.status === 'running' ||
+        data.run.status === 'awaiting_approval'
+      ) {
+        openEventStream(runId);
+      }
+    } catch (err) {
+      if (reqId !== selectReqIdRef.current) return;
+      setUiError(`Failed to load run ${runId}: ${String(err)}`);
     }
   }
 
@@ -557,9 +572,7 @@ export function App() {
         {activeRun && (
           <div className="header-metrics">
             <span>{formatElapsed(activeRun.started_at, activeRun.finished_at, nowMs)}</span>
-            <span>
-              steps {steps.length}/{activeRun.step_budget}
-            </span>
+            <span>steps {steps.length}</span>
           </div>
         )}
 
@@ -877,12 +890,15 @@ export function App() {
               );
             })}
 
-            {activeRun?.error_message && (
-              <div className="msg-card error" role="alert">
-                <div className="msg-meta">Run Status Detail</div>
-                {activeRun.error_message}
-              </div>
-            )}
+            {activeRun?.error_message &&
+              !messages.some(
+                (m) => m.role === 'error' && m.text.includes(activeRun.error_message ?? '')
+              ) && (
+                <div className="msg-card error" role="alert">
+                  <div className="msg-meta">Run Status Detail</div>
+                  {activeRun.error_message}
+                </div>
+              )}
             <div ref={bottomRef} />
           </div>
 
