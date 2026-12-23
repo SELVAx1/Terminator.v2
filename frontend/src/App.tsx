@@ -582,7 +582,7 @@ export function App() {
             </button>
           )}
           {activeRun && !isRunLive && (
-            <button type="button" className="btn-ghost" onClick={startNewSession}>
+            <button type="button" className="btn-connect btn-new-run" onClick={startNewSession}>
               New run
             </button>
           )}
