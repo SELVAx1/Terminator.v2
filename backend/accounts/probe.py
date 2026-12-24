@@ -40,7 +40,7 @@ _EXPLICIT_HANDLE_JS = r"""
     const h = cleanHandle(val);
     if (h) return h;
   }
-  // X logged-in owner profile nav link.
+  // X logged-in owner profile nav link or account switcher button.
   if (platform === 'x') {
     const profileLink = document.querySelector('a[data-testid="AppTabBar_Profile_Link"][href]');
     if (profileLink) {
@@ -48,6 +48,70 @@ _EXPLICIT_HANDLE_JS = r"""
       const seg = href.replace(/^\/+/, '').split('/')[0];
       if (seg && !['home', 'explore', 'notifications', 'messages', 'settings', 'i'].includes(seg)) {
         return '@' + seg;
+      }
+    }
+    const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    if (switcher && switcher.innerText) {
+      const m = switcher.innerText.match(/@([A-Za-z0-9_]{1,15})\b/);
+      if (m) return '@' + m[1];
+    }
+  }
+  // Instagram logged-in owner profile link (never feed avatars).
+  if (platform === 'instagram') {
+    const reserved = new Set([
+      'explore', 'reels', 'direct', 'accounts', 'stories', 'p', 'reel', 'tv',
+      'notifications', 'create', 'about', 'legal', 'directory', 'your_activity',
+    ]);
+    const fromAnchor = (a) => {
+      if (!a) return null;
+      const href = (a.getAttribute('href') || '').trim();
+      const m = href.match(/^\/([A-Za-z0-9._]{1,30})\/?$/);
+      if (!m) return null;
+      const user = m[1];
+      if (reserved.has(user.toLowerCase())) return null;
+      return '@' + user;
+    };
+    const navAnchors = document.querySelectorAll('nav a[href^="/"], [role="navigation"] a[href^="/"]');
+    for (const a of navAnchors) {
+      const h = fromAnchor(a);
+      if (!h) continue;
+      const img = a.querySelector('img[alt]');
+      const alt = (img && img.getAttribute('alt') || '').toLowerCase();
+      const text = (a.textContent || '').trim().toLowerCase();
+      const label = (a.getAttribute('aria-label') || '').toLowerCase();
+      if (alt.includes('profile picture') || text === 'profile' || label === 'profile') {
+        return h;
+      }
+    }
+    // Fallback: any anchor whose own img alt is "<user>'s profile picture" matching its href.
+    const pics = document.querySelectorAll('a[href^="/"] img[alt*="profile picture" i]');
+    for (const img of pics) {
+      const a = img.closest('a[href^="/"]');
+      const h = fromAnchor(a);
+      if (!h) continue;
+      const user = h.slice(1).toLowerCase();
+      const alt = (img.getAttribute('alt') || '').toLowerCase();
+      if (alt.startsWith(user + "'s profile picture") && !a.closest('article, main')) {
+        return h;
+      }
+    }
+  }
+  // Facebook logged-in owner profile link (aria-label only; never feed links).
+  if (platform === 'facebook') {
+    const profileLink = document.querySelector(
+      'a[aria-label="Your profile"][href], a[aria-label="Profile"][href]'
+    );
+    if (profileLink) {
+      const href = profileLink.getAttribute('href') || '';
+      const idMatch = href.match(/[?&]id=(\d+)/);
+      if (idMatch) return 'id:' + idMatch[1];
+      const pathMatch = href.match(/^https?:\/\/(?:www\.)?facebook\.com\/([A-Za-z0-9.]+)\/?(?:$|\?)/i)
+        || href.match(/^\/([A-Za-z0-9.]+)\/?(?:$|\?)/);
+      if (pathMatch) {
+        const seg = pathMatch[1];
+        if (!['profile.php', 'home.php', 'watch', 'marketplace', 'groups', 'gaming', 'friends'].includes(seg.toLowerCase())) {
+          return '@' + seg;
+        }
       }
     }
   }
@@ -114,9 +178,23 @@ async def run_health_probe(platform: str, storage_state: dict[str, Any]) -> Heal
 
             if spec.key == "x":
                 try:
-                    await page.locator('a[data-testid="AppTabBar_Profile_Link"][href]').first.wait_for(
+                    await page.locator(
+                        'a[data-testid="AppTabBar_Profile_Link"][href], [data-testid="SideNav_AccountSwitcher_Button"]'
+                    ).first.wait_for(state="attached", timeout=4000)
+                except Exception:
+                    pass
+            elif spec.key == "instagram":
+                try:
+                    await page.locator('nav a[href^="/"], a[href^="/"] img[alt*="profile picture" i]').first.wait_for(
                         state="attached", timeout=4000
                     )
+                except Exception:
+                    pass
+            elif spec.key == "facebook":
+                try:
+                    await page.locator(
+                        'a[aria-label="Your profile"][href], a[aria-label="Profile"][href]'
+                    ).first.wait_for(state="attached", timeout=4000)
                 except Exception:
                     pass
 

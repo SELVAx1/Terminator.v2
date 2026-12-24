@@ -18,6 +18,7 @@ from backend.db.models import (
 )
 from backend.db.repository import RunRepository
 from backend.tools.gate import ApprovalGate, ApprovalGateError, ApprovalTargetState
+from backend.tools.gating import canonicalize_item_url
 from backend.tools.models import RemovalGateResult, RemovalTarget
 
 
@@ -61,72 +62,117 @@ class LiveApprovalGate(ApprovalGate):
             u for u in self._approved_urls if self._url_states.get(u) == "armed" and u not in self._consumed_urls
         )
 
+    def _resolve_key(self, url: str) -> str:
+        """Match exact URL first, then equivalent canonical permalink (e.g. IG /user/p/id vs /p/id)."""
+        if url in self._approved_urls or url in self._consumed_urls:
+            return url
+        canon = canonicalize_item_url(url)
+        for existing in self._approved_urls:
+            if canonicalize_item_url(existing) == canon:
+                return existing
+        for existing in self._consumed_urls:
+            if canonicalize_item_url(existing) == canon:
+                return existing
+        return url
+
+    def hydrate_approved_targets(self, targets: list[dict[str, object]]) -> list[str]:
+        """Restore previously user-approved, unremoved targets when continuing a run.
+
+        Does NOT mint a new approval row, does NOT increment _granted_count, and
+        does NOT charge an extra daily action slot.
+        """
+        restored: list[str] = []
+        for t in targets:
+            url = t.get("url")
+            if not isinstance(url, str) or not url:
+                continue
+            key = self._resolve_key(url)
+            if key in self._approved_urls or key in self._consumed_urls:
+                continue
+            desc = t.get("description")
+            desc_str = desc if isinstance(desc, str) else None
+            self._approved_urls.add(url)
+            self._approved_items.add((url, desc_str))
+            self._url_states[url] = "unarmed"
+            restored.append(url)
+        return restored
+
     def is_url_approved(self, url: str) -> bool:
         """True while the approval for `url` has NOT yet been consumed or dropped."""
-        return url in self._approved_urls and url not in self._consumed_urls
+        key = self._resolve_key(url)
+        return key in self._approved_urls and key not in self._consumed_urls
 
     def is_url_consumed(self, url: str) -> bool:
         """True ONLY after record_verification(..., verdict='removed') spent the approval."""
-        return url in self._consumed_urls
+        key = self._resolve_key(url)
+        return key in self._consumed_urls
 
     def approval_state(self, url: str) -> ApprovalTargetState | None:
-        if url in self._consumed_urls:
+        key = self._resolve_key(url)
+        if key in self._consumed_urls:
             return "acted"
-        if url in self._approved_urls:
-            return self._url_states.get(url, "unarmed")
+        if key in self._approved_urls:
+            return self._url_states.get(key, "unarmed")
         return None
 
     def last_verification_evidence(self, url: str) -> str | None:
-        return self._verification_evidence.get(url)
+        key = self._resolve_key(url)
+        return self._verification_evidence.get(key)
 
     def arm_approved_url(self, url: str) -> None:
-        state = self.approval_state(url)
-        if state is None or url in self._consumed_urls or state == "acted":
+        key = self._resolve_key(url)
+        state = self.approval_state(key)
+        if state is None or key in self._consumed_urls or state == "acted":
             raise ApprovalGateError(
                 f"Target outside active approval scope cannot be armed (state={state}): {url}"
             )
-        self._url_states[url] = "armed"
+        self._url_states[key] = "armed"
 
     def mark_url_acted(self, url: str) -> None:
         """State transition ONLY (armed -> acted) at the confirm click. Does NOT consume."""
-        state = self.approval_state(url)
-        if state is None or url in self._consumed_urls:
+        key = self._resolve_key(url)
+        state = self.approval_state(key)
+        if state is None or key in self._consumed_urls:
             raise ApprovalGateError(f"URL has no active approval to act on (state={state}): {url}")
-        self._url_states[url] = "acted"
+        self._url_states[key] = "acted"
 
     def consume_approved_url(self, url: str) -> None:
         """Consume (spend) the approval ONLY when verification proves verdict == 'removed'."""
-        if url not in self._approved_urls and url not in self._consumed_urls:
+        key = self._resolve_key(url)
+        if key not in self._approved_urls and key not in self._consumed_urls:
             raise ApprovalGateError(f"URL is not in the approved set: {url}")
-        self._url_states[url] = "acted"
-        self._consumed_urls.add(url)
-        self._approved_urls.discard(url)
-        self._approved_items = {item for item in self._approved_items if item[0] != url}
+        self._url_states[key] = "acted"
+        self._consumed_urls.add(key)
+        self._approved_urls.discard(key)
+        self._approved_items = {item for item in self._approved_items if item[0] != key}
 
     def record_verification(self, url: str, *, verdict: str, evidence: str) -> None:
         """Wave 1 (1.5): bind approvals to (url, item identity) and drop the URL on ANY non-removed verdict."""
-        self._verification_evidence[url] = evidence
+        key = self._resolve_key(url)
+        self._verification_evidence[key] = evidence
         if verdict == "removed":
-            self.consume_approved_url(url)
-            self._reserved_by_url.discard(url)
+            self.consume_approved_url(key)
+            self._reserved_by_url.discard(key)
         else:
             # Drop the URL from active approval scope so it CANNOT be reused on other items!
-            was_acted = self._url_states.get(url) == "acted"
-            self._approved_urls.discard(url)
-            self._approved_items = {item for item in self._approved_items if item[0] != url}
-            self._url_states.pop(url, None)
+            was_acted = self._url_states.get(key) == "acted"
+            self._approved_urls.discard(key)
+            self._approved_items = {item for item in self._approved_items if item[0] != key}
+            self._url_states.pop(key, None)
             # Only release the reserved daily action slot if no confirm click was dispatched.
-            if self._account_id and url in self._reserved_by_url:
+            if self._account_id and key in self._reserved_by_url:
                 if not was_acted:
                     self._repo.release_daily_actions(self._account_id, 1)
-                self._reserved_by_url.discard(url)
+                self._reserved_by_url.discard(key)
 
     async def request_removal(self, targets: list[RemovalTarget]) -> RemovalGateResult:
         if not targets:
             raise ValueError("request_removal requires at least one explicit target.")
 
         # Item 2: Never mint a new approval for a target already in an active approval's scope.
-        already_scoped = [t.url for t in targets if t.url in self._approved_urls]
+        already_scoped = [
+            t.url for t in targets if self._resolve_key(t.url) in self._approved_urls
+        ]
         if already_scoped:
             raise ApprovalGateError(
                 f"Target(s) already in active approval scope; refusing duplicate approval: "

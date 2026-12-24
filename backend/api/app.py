@@ -39,6 +39,7 @@ from backend.db.crypto import EncryptionKeyError
 from backend.db.models import FrameworkName, RunRecord, utc_now
 from backend.db.repository import RunRepository, create_repository_from_env
 from backend.tools.browser import BrowserSession, DEFAULT_BROWSER_CONFIG
+from backend.tools.gating import canonicalize_item_url
 from backend.tools.surface import UniversalToolSurface
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
@@ -95,7 +96,7 @@ _PLATFORM_LABELS: dict[str, str] = {
 
 def _detect_platform_from_objective(objective: str) -> str | None:
     low = objective.lower().strip()
-    if re.search(r"\b(instagram|ig\.com|instagram\.com)\b", low) or low == "ig":
+    if re.search(r"\b(instagram|insta|ig\.com|instagram\.com)\b", low) or low == "ig":
         return "instagram"
     if re.search(r"\b(facebook|fb\.com|facebook\.com)\b", low) or low == "fb":
         return "facebook"
@@ -162,22 +163,42 @@ def _build_continuation_checkpoint(
                 line += f" ({str(s.detail['error'])[:160]})"
             lines.append(line)
 
-    result_by_url: dict[str, str] = {}
+    result_by_canon: dict[str, str] = {}
     for r in results:
-        result_by_url[r.target_url] = r.verdict
+        result_by_canon[canonicalize_item_url(r.target_url)] = r.verdict
 
+    approved_seen: set[str] = set()
     approved_lines: list[str] = []
+    rejected_seen: set[str] = set()
     rejected_urls: list[str] = []
     for a in approvals:
         for t in a.targets or []:
             u = t.get("url")
             if not u:
                 continue
+            canon = canonicalize_item_url(u)
             if a.decision == "approved":
-                verdict = result_by_url.get(u)
-                status_note = f" (verified: {verdict})" if verdict else " (previously approved)"
+                if canon in approved_seen:
+                    continue
+                approved_seen.add(canon)
+                verdict = result_by_canon.get(canon)
+                if verdict == "removed":
+                    status_note = " (verified: removed — skip this item)"
+                elif verdict:
+                    status_note = (
+                        f" (already APPROVED and ACTIVE; last check={verdict} — "
+                        "do NOT call request_removal again; proceed directly to delete if still present)"
+                    )
+                else:
+                    status_note = (
+                        " (already APPROVED and ACTIVE — do NOT call request_removal again; "
+                        "proceed directly to delete if still present)"
+                    )
                 approved_lines.append(f"  - {u}{status_note}")
             elif a.decision == "rejected":
+                if canon in rejected_seen:
+                    continue
+                rejected_seen.add(canon)
                 rejected_urls.append(u)
 
     if approved_lines:
@@ -429,6 +450,8 @@ def create_app(
         account_id: str | None,
         platform: str | None,
         storage_state: dict[str, Any] | None,
+        *,
+        resume_existing_approvals: bool = False,
     ) -> None:
         gate = LiveApprovalGate(
             run_id=run_id,
@@ -436,6 +459,25 @@ def create_app(
             event_bus=bus,
             account_id=account_id,
         )
+        if resume_existing_approvals:
+            removed_canons = {
+                canonicalize_item_url(r.target_url)
+                for r in store.list_results(run_id)
+                if r.verdict == "removed"
+            }
+            latest_decision_by_canon: dict[str, tuple[str | None, dict[str, Any]]] = {}
+            for a in store.list_approvals(run_id):
+                for t in a.targets or []:
+                    u = t.get("url")
+                    if isinstance(u, str) and u:
+                        latest_decision_by_canon[canonicalize_item_url(u)] = (a.decision, t)
+            to_hydrate = [
+                target
+                for canon, (decision, target) in latest_decision_by_canon.items()
+                if decision == "approved" and canon not in removed_canons
+            ]
+            if to_hydrate:
+                gate.hydrate_approved_targets(to_hydrate)
         run_gates[run_id] = gate
 
         async def emit_message(text: str, *, role: str = "assistant") -> None:
@@ -501,15 +543,28 @@ def create_app(
 
             # Item 3: Post-loop verifier runs using the same bound BrowserSession
             # BEFORE session teardown, writing verdict + evidence + verified_by='verifier'.
+            # Deduplicate by canonical URL (keeping latest approval_id) so retries/resumes
+            # never emit duplicate result cards for the same item.
             approved_approvals = [
                 a for a in store.list_approvals(run_id) if a.decision == "approved"
             ]
-            verify_list = [
-                {**t, "approval_id": a.id}
-                for a in approved_approvals
-                for t in a.targets
-                if t.get("url") in gate.approved_urls
-            ]
+            removed_canons = {
+                canonicalize_item_url(r.target_url)
+                for r in store.list_results(run_id)
+                if r.verdict == "removed"
+            }
+            verify_by_canon: dict[str, dict[str, Any]] = {}
+            for a in approved_approvals:
+                for t in a.targets:
+                    u = t.get("url")
+                    if not isinstance(u, str) or not u:
+                        continue
+                    canon = canonicalize_item_url(u)
+                    if canon in removed_canons:
+                        continue
+                    if gate.is_url_approved(u):
+                        verify_by_canon[canon] = {**t, "approval_id": a.id}
+            verify_list = list(verify_by_canon.values())
             if verify_list:
                 await verify_targets(
                     session=session,
@@ -818,6 +873,7 @@ def create_app(
                 bound_account_id,
                 target_platform,
                 bound_storage_state,
+                resume_existing_approvals=True,
             )
         )
         run_tasks[run.id] = task

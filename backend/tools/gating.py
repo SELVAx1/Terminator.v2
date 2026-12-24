@@ -3,9 +3,45 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit, urlunsplit
 
 from backend.tools.gate import ApprovalGate
 from backend.tools.models import ToolError
+
+_IG_SHORTCODE_RE = re.compile(
+    r"^/(?:[^/]+/)?(p|reel|tv)/([^/]+)/?$",
+    re.IGNORECASE,
+)
+
+
+def canonicalize_item_url(url: str) -> str:
+    """Normalize equivalent permalink variants to one identity without loosening item scope.
+
+    Examples:
+    - Strips fragments and trailing slashes (except root '/').
+    - Canonicalizes Instagram '/<username>/p/<code>/' and '/p/<code>/' to
+      'https://www.instagram.com/p/<code>' (same for '/reel/' and '/tv/').
+    """
+    raw = (url or "").strip()
+    if not raw:
+        return raw
+    try:
+        parts = urlsplit(raw)
+    except Exception:
+        return raw
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return raw
+    scheme = parts.scheme.lower()
+    host = parts.netloc.lower()
+    path = parts.path or "/"
+    if len(path) > 1 and path.endswith("/"):
+        path = path.rstrip("/")
+    if host in ("instagram.com", "www.instagram.com"):
+        host = "www.instagram.com"
+        m = _IG_SHORTCODE_RE.match(path)
+        if m:
+            path = f"/{m.group(1).lower()}/{m.group(2)}"
+    return urlunsplit((scheme, host, path, parts.query, ""))
 
 DESTRUCTIVE_NAME_RE = re.compile(
     r"\b(delete|remove|discard|confirm delete|trash|unpublish|unlike|undo|unrepost|unretweet|unsave|unbookmark|unvote|unreact|unfollow)\b",
